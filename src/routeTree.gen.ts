@@ -11,8 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as FolderViewerTokenRouteImport } from './routes/folder.$viewerToken'
-import { Route as VivaSubjectRouteImport } from './routes/viva.$subject'
 import { Route as FolderOwnerOwnerTokenRouteImport } from './routes/folder.owner.$ownerToken'
+import { Route as AcademicSectionsSlugFoldersFolderIdRouteImport } from './routes/academic-sections.$slug.folders.$folderId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -24,62 +24,63 @@ const FolderViewerTokenRoute = FolderViewerTokenRouteImport.update({
   path: '/folder/$viewerToken',
   getParentRoute: () => rootRouteImport,
 } as any)
-const VivaSubjectRoute = VivaSubjectRouteImport.update({
-  id: '/viva/$subject',
-  path: '/viva/$subject',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const FolderOwnerOwnerTokenRoute = FolderOwnerOwnerTokenRouteImport.update({
   id: '/folder/owner/$ownerToken',
   path: '/folder/owner/$ownerToken',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AcademicSectionsSlugFoldersFolderIdRoute =
+  AcademicSectionsSlugFoldersFolderIdRouteImport.update({
+    id: '/academic-sections/$slug/folders/$folderId',
+    path: '/academic-sections/$slug/folders/$folderId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/folder/$viewerToken': typeof FolderViewerTokenRoute
-  '/viva/$subject': typeof VivaSubjectRoute
   '/folder/owner/$ownerToken': typeof FolderOwnerOwnerTokenRoute
+  '/academic-sections/$slug/folders/$folderId': typeof AcademicSectionsSlugFoldersFolderIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/folder/$viewerToken': typeof FolderViewerTokenRoute
-  '/viva/$subject': typeof VivaSubjectRoute
   '/folder/owner/$ownerToken': typeof FolderOwnerOwnerTokenRoute
+  '/academic-sections/$slug/folders/$folderId': typeof AcademicSectionsSlugFoldersFolderIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/folder/$viewerToken': typeof FolderViewerTokenRoute
-  '/viva/$subject': typeof VivaSubjectRoute
   '/folder/owner/$ownerToken': typeof FolderOwnerOwnerTokenRoute
+  '/academic-sections/$slug/folders/$folderId': typeof AcademicSectionsSlugFoldersFolderIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/folder/$viewerToken'
-    | '/viva/$subject'
     | '/folder/owner/$ownerToken'
+    | '/academic-sections/$slug/folders/$folderId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/folder/$viewerToken'
-    | '/viva/$subject'
     | '/folder/owner/$ownerToken'
+    | '/academic-sections/$slug/folders/$folderId'
   id:
     | '__root__'
     | '/'
     | '/folder/$viewerToken'
-    | '/viva/$subject'
     | '/folder/owner/$ownerToken'
+    | '/academic-sections/$slug/folders/$folderId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   FolderViewerTokenRoute: typeof FolderViewerTokenRoute
-  VivaSubjectRoute: typeof VivaSubjectRoute
   FolderOwnerOwnerTokenRoute: typeof FolderOwnerOwnerTokenRoute
+  AcademicSectionsSlugFoldersFolderIdRoute: typeof AcademicSectionsSlugFoldersFolderIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -98,18 +99,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof FolderViewerTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/viva/$subject': {
-      id: '/viva/$subject'
-      path: '/viva/$subject'
-      fullPath: '/viva/$subject'
-      preLoaderRoute: typeof VivaSubjectRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/folder/owner/$ownerToken': {
       id: '/folder/owner/$ownerToken'
       path: '/folder/owner/$ownerToken'
       fullPath: '/folder/owner/$ownerToken'
       preLoaderRoute: typeof FolderOwnerOwnerTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/academic-sections/$slug/folders/$folderId': {
+      id: '/academic-sections/$slug/folders/$folderId'
+      path: '/academic-sections/$slug/folders/$folderId'
+      fullPath: '/academic-sections/$slug/folders/$folderId'
+      preLoaderRoute: typeof AcademicSectionsSlugFoldersFolderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -118,8 +119,9 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   FolderViewerTokenRoute: FolderViewerTokenRoute,
-  VivaSubjectRoute: VivaSubjectRoute,
   FolderOwnerOwnerTokenRoute: FolderOwnerOwnerTokenRoute,
+  AcademicSectionsSlugFoldersFolderIdRoute:
+    AcademicSectionsSlugFoldersFolderIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

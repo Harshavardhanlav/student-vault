@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock3,
-  Code2,
   Copy,
   Download,
   Eye,
@@ -79,11 +78,12 @@ import { privateFolderService } from "./services/privateFolderService";
 import { adminService } from "./services/adminService";
 import { resourceService } from "./services/resourceService";
 import type { ResourceFile, ResourceTreeNode } from "./services/resourceService";
+import { academicSectionService } from "./services/academicSectionService";
+import type { AcademicSection } from "./services/academicSectionService";
 import { fileService } from "./services/fileService";
 import { analyticsService } from "./services/analyticsService";
 import type { FileKind, ResourceFolder, VaultFile } from "./types";
-import { VivaAdminManager } from "./viva/viva-admin-manager";
-import { VIVA_SUBJECTS } from "./viva/types";
+import { AcademicSectionsAdmin } from "./academic-sections/academic-sections-admin";
 
 type ViewKey = "dashboard" | "resources" | "private" | "recent" | "admin";
 type PrivateStage = "hub" | "create" | "access" | "manage" | "created" | "viewer";
@@ -230,11 +230,6 @@ function mapRecentFile(file: ResourceFile): VaultFile {
   };
 }
 
-function mapPinnedFile(file: ResourceFile): VaultFile {
-  const mapped = mapRecentFile(file);
-  return { ...mapped, pinned: true };
-}
-
 function countdown(expiresAt: number, now: number | null) {
   if (now === null) return "Calculating…";
   const seconds = Math.max(0, Math.floor((expiresAt - now) / 1000));
@@ -290,7 +285,9 @@ function StudentVaultApp({
   const [sortBy, setSortBy] = useState("name");
   const [fileLayout, setFileLayout] = useState<"grid" | "list">("grid");
   const [files, setFiles] = useState<VaultFile[]>([]);
-  const [pinnedFiles, setPinnedFiles] = useState<VaultFile[]>([]);
+  const [academicSections, setAcademicSections] = useState<AcademicSection[]>([]);
+  const [academicSectionsLoading, setAcademicSectionsLoading] = useState(true);
+  const [academicSectionsError, setAcademicSectionsError] = useState("");
   const [resourceTree, setResourceTree] = useState<ResourceFolder>({
     name: "Academic Resources",
     folders: [],
@@ -339,6 +336,12 @@ function StudentVaultApp({
   const copyrightClicks = useRef<number[]>([]);
   const createInputRef = useRef<HTMLInputElement>(null);
   const viewerInputRef = useRef<HTMLInputElement>(null);
+  const refreshAcademicSections = useCallback(() => setReloadKey((key) => key + 1), []);
+  const handleAdminSessionExpired = useCallback(() => {
+    setAdminAuthenticated(false);
+    setAdminError("Your admin session has expired. Please sign in again.");
+    setAdminDialogOpen(true);
+  }, []);
 
   const loadOwnerFolder = useCallback(async (ownerToken: string) => {
     setOwnerAccessLoading(true);
@@ -447,12 +450,11 @@ function StudentVaultApp({
     setLoadingResources(true);
     setResourceError("");
 
-    Promise.all([resourceService.tree(), resourceService.recent(1, 20), resourceService.pinned()])
-      .then(([treeResponse, recentResponse, pinnedResponse]) => {
+    Promise.all([resourceService.tree(), resourceService.recent(1, 20)])
+      .then(([treeResponse, recentResponse]) => {
         if (!active) return;
         setResourceTree(mapResourceTree(treeResponse.tree));
         setFiles(recentResponse.files.map(mapRecentFile));
-        setPinnedFiles(pinnedResponse.files.map(mapPinnedFile));
       })
       .catch((error) => {
         if (active)
@@ -462,6 +464,31 @@ function StudentVaultApp({
         if (active) setLoadingResources(false);
       });
 
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let active = true;
+    setAcademicSectionsLoading(true);
+    setAcademicSectionsError("");
+    academicSectionService
+      .list()
+      .then(({ sections }) => {
+        if (active) setAcademicSections(sections);
+      })
+      .catch((error) => {
+        if (active) {
+          setAcademicSections([]);
+          setAcademicSectionsError(
+            error instanceof Error ? error.message : "Could not load academic sections.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setAcademicSectionsLoading(false);
+      });
     return () => {
       active = false;
     };
@@ -1513,12 +1540,15 @@ function StudentVaultApp({
             {activeView === "dashboard" && !loadingResources && !resourceError && (
               <DashboardPage
                 recentFiles={files}
-                pinnedFiles={pinnedFiles}
+                academicSections={academicSections}
+                academicSectionsLoading={academicSectionsLoading}
+                academicSectionsError={academicSectionsError}
                 folders={resourceTree.folders ?? []}
                 onNavigate={navigateTo}
                 onOpenResources={openResources}
                 onPreview={openFilePreview}
                 onDownload={(file) => void downloadFile(file)}
+                onRetryAcademicSections={refreshAcademicSections}
               />
             )}
 
@@ -2305,6 +2335,7 @@ function StudentVaultApp({
               <AdminPage
                 overview={adminOverview}
                 tree={resourceTree}
+                onSectionsChanged={refreshAcademicSections}
                 loading={adminLoading}
                 error={adminError}
                 onAddFolder={() => setSubjectDialogOpen(true)}
@@ -2315,11 +2346,7 @@ function StudentVaultApp({
                 onReplaceFile={(fileId, event) => void replaceResourceFile(fileId, event)}
                 onTogglePin={(file) => void toggleResourcePin(file)}
                 onRetry={() => void loadAdminAnalytics()}
-                onSessionExpired={() => {
-                  setAdminAuthenticated(false);
-                  setAdminError("Your admin session has expired. Please sign in again.");
-                  setAdminDialogOpen(true);
-                }}
+                onSessionExpired={handleAdminSessionExpired}
               />
             )}
           </main>
@@ -2533,20 +2560,26 @@ function StudentVaultApp({
 
 function DashboardPage({
   recentFiles,
-  pinnedFiles,
+  academicSections,
+  academicSectionsLoading,
+  academicSectionsError,
   folders,
   onNavigate,
   onOpenResources,
   onPreview,
   onDownload,
+  onRetryAcademicSections,
 }: {
   recentFiles: VaultFile[];
-  pinnedFiles: VaultFile[];
+  academicSections: AcademicSection[];
+  academicSectionsLoading: boolean;
+  academicSectionsError: string;
   folders: ResourceFolder[];
   onNavigate: (view: ViewKey) => void;
   onOpenResources: (path: string[]) => void;
   onPreview: (file: VaultFile) => void;
   onDownload: (file: VaultFile) => void;
+  onRetryAcademicSections: () => void;
 }) {
   return (
     <div className="space-y-9">
@@ -2572,72 +2605,58 @@ function DashboardPage({
         </Button>
       </section>
 
-      <section aria-labelledby="lab-external-viva-title" className="space-y-3">
-        <div>
-          <h2 id="lab-external-viva-title" className="text-lg font-semibold">
-            Lab External Viva Questions
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Prepare for your lab external examinations with subject-wise viva questions and answers.
-          </p>
-        </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {VIVA_SUBJECTS.map((subject) => (
-            <Link
-              key={subject.slug}
-              to="/viva/$subject"
-              params={{ subject: subject.slug }}
-              className="flex h-[58px] items-center gap-3 rounded-md border border-border bg-card px-3 transition-colors hover:border-[#F47721]/60 hover:bg-[#F47721]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F47721]"
-            >
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm border border-[#F47721]/25 bg-[#F47721]/10 text-[#F47721]">
-                <Code2 className="h-4 w-4" />
-              </span>
-              <span className="min-w-0 flex-1 text-sm font-medium">{subject.name}</span>
-              <span className="text-xs text-[#F47721]">View Questions</span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </Link>
+      {academicSectionsError ? (
+        <ErrorState message={academicSectionsError} onRetry={onRetryAcademicSections} />
+      ) : academicSectionsLoading ? (
+        <DataStatus icon={LoaderCircle} message="Loading academic sections..." />
+      ) : academicSections.length === 0 ? (
+        <EmptyState
+          icon={BookOpen}
+          title="No academic sections found."
+          description="Published sections will appear here when an admin adds them."
+        />
+      ) : (
+        <div className="space-y-6">
+          {academicSections.map((section) => (
+            <section key={section.id} className="space-y-3">
+              <header className="border-b border-border pb-2">
+                <h2 className="flex items-center gap-2 text-lg font-semibold">
+                  {section.title}
+                  {section.isPinned && (
+                    <Pin
+                      aria-label="Pinned section"
+                      className="h-3.5 w-3.5 shrink-0 text-[#F47721]"
+                    />
+                  )}
+                </h2>
+                {section.description && (
+                  <p className="mt-1 text-sm text-muted-foreground">{section.description}</p>
+                )}
+              </header>
+              {section.folders.length ? (
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {section.folders.map((folder) => (
+                    <Link
+                      key={folder.id}
+                      to="/academic-sections/$slug/folders/$folderId"
+                      params={{ slug: section.slug, folderId: folder.id }}
+                      className="flex min-h-[56px] items-center gap-3 rounded-md border border-border bg-card px-3 py-2.5 transition-colors hover:border-[#F47721]/60 hover:bg-[#F47721]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F47721]"
+                    >
+                      <Folder className="h-4 w-4 shrink-0 text-[#F47721]" />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                        {folder.title}
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No folders available.</p>
+              )}
+            </section>
           ))}
         </div>
-      </section>
-
-      <section aria-labelledby="pinned-resources-title" className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Pin className="h-4 w-4 text-[#F47721]" />
-          <h2 id="pinned-resources-title" className="text-lg font-semibold">
-            Pinned Resources
-          </h2>
-        </div>
-        {pinnedFiles.length ? (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {pinnedFiles.map((file) => {
-              const Icon = fileIcon(file.kind);
-              return (
-                <button
-                  key={file.id}
-                  type="button"
-                  className="flex min-w-0 items-center gap-3 rounded-md border border-border bg-card px-3 py-3 text-left transition-colors hover:border-[#F47721]/60 hover:bg-[#F47721]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F47721]"
-                  onClick={() => onPreview(file)}
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-[#F47721]/10 text-[#F47721]">
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{file.name}</span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      {file.kind} <span aria-hidden="true">·</span> {file.size}
-                    </span>
-                  </span>
-                  <Pin className="h-3.5 w-3.5 shrink-0 text-[#F47721]" />
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="rounded-md border border-dashed border-border px-4 py-4 text-sm text-muted-foreground">
-            No pinned resources yet.
-          </p>
-        )}
-      </section>
+      )}
 
       <section>
         <div className="mb-4 flex items-end justify-between gap-3">
@@ -2832,6 +2851,7 @@ function PrivateHub({ onCreate, onAccess }: { onCreate: () => void; onAccess: ()
 function AdminPage({
   overview,
   tree,
+  onSectionsChanged,
   loading,
   error,
   onAddFolder,
@@ -2846,6 +2866,7 @@ function AdminPage({
 }: {
   overview: Awaited<ReturnType<typeof analyticsService.overview>> | null;
   tree: ResourceFolder;
+  onSectionsChanged: () => void;
   loading: boolean;
   error: string;
   onAddFolder: () => void;
@@ -2913,7 +2934,10 @@ function AdminPage({
           })}
         </section>
       )}
-      <VivaAdminManager onSessionExpired={onSessionExpired} />
+      <AcademicSectionsAdmin
+        onSessionExpired={onSessionExpired}
+        onSectionsChanged={onSectionsChanged}
+      />
       <UploadAcademicFiles tree={tree} onUpload={onUpload} onSessionExpired={onSessionExpired} />
       <section>
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">

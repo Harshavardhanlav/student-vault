@@ -4,6 +4,10 @@ import { connectDatabase } from "./config/database.js";
 import { initStorageBuckets } from "./config/gridfs.js";
 import { createApp } from "./app.js";
 import { startExpirationJob } from "./jobs/expirationJob.js";
+import AcademicFolder from "./models/AcademicFolder.js";
+import AcademicSection from "./models/AcademicSection.js";
+import FolderContent from "./models/FolderContent.js";
+import { migrateAcademicFolders } from "./services/vivaMigration.js";
 
 function validateEnvironment() {
   if (!process.env.MONGO_URI && !process.env.MONGODB_URI) {
@@ -21,6 +25,18 @@ function validateEnvironment() {
 validateEnvironment();
 await connectDatabase();
 initStorageBuckets();
+await Promise.all([AcademicSection.init(), AcademicFolder.init(), FolderContent.init()]);
+const migrationResult = await migrateAcademicFolders();
+if (migrationResult.migratedQuestions) {
+  console.log(
+    `Migrated ${migrationResult.migratedQuestions} legacy viva questions into ${migrationResult.migratedSubjects} academic folder(s).`,
+  );
+}
+if (migrationResult.migratedExistingContent) {
+  console.log(
+    `Moved ${migrationResult.migratedExistingContent} existing academic content record(s) into folders.`,
+  );
+}
 
 const app = createApp();
 const port = Number(process.env.PORT) || 5000;

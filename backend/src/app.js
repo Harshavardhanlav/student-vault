@@ -5,8 +5,9 @@ import cookieParser from "cookie-parser";
 import adminRoutes from "./routes/adminRoutes.js";
 import resourceRoutes from "./routes/resourceRoutes.js";
 import privateFolderRoutes from "./routes/privateFolderRoutes.js";
-import vivaRoutes from "./routes/vivaRoutes.js";
-import adminVivaRoutes from "./routes/adminVivaRoutes.js";
+import academicSectionRoutes, {
+  adminAcademicSectionRoutes,
+} from "./routes/academicSectionRoutes.js";
 import { notFound, errorHandler } from "./middleware/errorHandler.js";
 
 export function createApp() {
@@ -35,8 +36,8 @@ export function createApp() {
   app.use("/api/admin/resources", resourceRoutes);
   app.use("/api/resources", resourceRoutes);
   app.use("/api/private-folders", privateFolderRoutes);
-  app.use("/api/viva", vivaRoutes);
-  app.use("/api/admin/viva", adminVivaRoutes);
+  app.use("/api/academic-sections", academicSectionRoutes);
+  app.use("/api/admin/academic-sections", adminAcademicSectionRoutes);
 
   app.use(notFound);
   app.use(errorHandler);
