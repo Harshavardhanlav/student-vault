@@ -23,7 +23,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
+  CODE_LANGUAGES,
   academicSectionService,
+  type CodeLanguage,
   type AcademicFolderPage,
   type FolderContent,
 } from "../services/academicSectionService";
@@ -63,7 +65,9 @@ export function AcademicFolderContentAdmin({
   const [textFormOpen, setTextFormOpen] = useState(false);
   const [editingContent, setEditingContent] = useState<FolderContent | null>(null);
   const [contentTitle, setContentTitle] = useState("");
-  const [textContent, setTextContent] = useState("");
+  const [contentBody, setContentBody] = useState("");
+  const [contentType, setContentType] = useState<"text" | "code">("text");
+  const [language, setLanguage] = useState<CodeLanguage>("javascript");
   const [contentPublished, setContentPublished] = useState(true);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -137,10 +141,12 @@ export function AcademicFolderContentAdmin({
     };
   }, [failureMessage, folderId]);
 
-  function resetTextForm() {
+  function resetContentForm() {
     setEditingContent(null);
     setContentTitle("");
-    setTextContent("");
+    setContentBody("");
+    setContentType("text");
+    setLanguage("javascript");
     setContentPublished(true);
     setTextFormOpen(false);
   }
@@ -148,14 +154,18 @@ export function AcademicFolderContentAdmin({
   function beginEdit(content: FolderContent) {
     setEditingContent(content);
     setContentTitle(content.title);
-    setTextContent(content.textContent ?? "");
+    setContentType(content.contentType === "code" ? "code" : "text");
+    setContentBody(
+      content.contentType === "code" ? (content.codeContent ?? "") : (content.textContent ?? ""),
+    );
+    setLanguage(content.language ?? "javascript");
     setContentPublished(content.isPublished);
     setTextFormOpen(true);
     setError("");
     setNotice("");
   }
 
-  async function submitText(event: FormEvent<HTMLFormElement>) {
+  async function submitContent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSaving(true);
     setError("");
@@ -164,18 +174,33 @@ export function AcademicFolderContentAdmin({
       if (editingContent) {
         await academicSectionService.updateContent(folderId, editingContent.id, {
           title: contentTitle.trim(),
-          ...(editingContent.contentType === "text" ? { textContent } : {}),
+          ...(editingContent.contentType !== "file"
+            ? contentType === "code"
+              ? { contentType: "code", codeContent: contentBody, language }
+              : { contentType: "text", textContent: contentBody }
+            : {}),
           isPublished: contentPublished,
         });
         setNotice("Content updated.");
       } else {
-        await academicSectionService.createText(folderId, {
-          title: contentTitle.trim(),
-          textContent,
-        });
-        setNotice("Text content added.");
+        await academicSectionService.createContent(
+          folderId,
+          contentType === "code"
+            ? {
+                contentType: "code",
+                title: contentTitle.trim(),
+                codeContent: contentBody,
+                language,
+              }
+            : {
+                contentType: "text",
+                title: contentTitle.trim(),
+                textContent: contentBody,
+              },
+        );
+        setNotice(`${contentType === "code" ? "Code" : "Text"} content added.`);
       }
-      resetTextForm();
+      resetContentForm();
       await refreshFolder();
     } catch (cause) {
       setError(failureMessage(cause, "Could not save this content."));
@@ -206,7 +231,7 @@ export function AcademicFolderContentAdmin({
     setNotice("");
     try {
       await academicSectionService.removeContent(folderId, content.id);
-      if (editingContent?.id === content.id) resetTextForm();
+      if (editingContent?.id === content.id) resetContentForm();
       await refreshFolder();
       setNotice("Content deleted.");
     } catch (cause) {
@@ -353,12 +378,12 @@ export function AcademicFolderContentAdmin({
           size="sm"
           variant="outline"
           onClick={() => {
-            resetTextForm();
+            resetContentForm();
             setTextFormOpen(true);
           }}
         >
           <Plus className="h-4 w-4" />
-          Add Text Content
+          Add Content
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={openBulkImport}>
           <FileUp className="h-4 w-4" />
@@ -380,7 +405,7 @@ export function AcademicFolderContentAdmin({
 
       {textFormOpen && (
         <form
-          onSubmit={(event) => void submitText(event)}
+          onSubmit={(event) => void submitContent(event)}
           className="space-y-3 rounded-md border border-border p-3"
         >
           <Input
@@ -392,15 +417,60 @@ export function AcademicFolderContentAdmin({
             aria-label="Content title"
           />
           {editingContent?.contentType !== "file" && (
-            <textarea
-              required
-              maxLength={1_000_000}
-              value={textContent}
-              onChange={(event) => setTextContent(event.currentTarget.value)}
-              placeholder="Add questions, answers, notes or code. Line breaks are preserved."
-              aria-label="Text content"
-              className="min-h-48 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
+            <>
+              <label className="block space-y-1.5 text-sm">
+                <span className="text-muted-foreground">Content type</span>
+                <select
+                  value={contentType}
+                  onChange={(event) =>
+                    setContentType(event.currentTarget.value === "code" ? "code" : "text")
+                  }
+                  aria-label="Content type"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <option value="text">Text</option>
+                  <option value="code">Code</option>
+                </select>
+              </label>
+              {contentType === "code" && (
+                <label className="block space-y-1.5 text-sm">
+                  <span className="text-muted-foreground">Programming language</span>
+                  <select
+                    value={language}
+                    onChange={(event) => {
+                      const selected = CODE_LANGUAGES.find(
+                        (item) => item.value === event.currentTarget.value,
+                      );
+                      if (selected) setLanguage(selected.value);
+                    }}
+                    aria-label="Programming language"
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {CODE_LANGUAGES.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <textarea
+                required
+                maxLength={1_000_000}
+                value={contentBody}
+                onChange={(event) => setContentBody(event.currentTarget.value)}
+                placeholder={
+                  contentType === "code"
+                    ? "Paste or write code. Indentation and line breaks are preserved."
+                    : "Add questions, answers or notes. Line breaks are preserved."
+                }
+                aria-label={contentType === "code" ? "Code content" : "Text content"}
+                spellCheck={contentType !== "code"}
+                className={`min-h-48 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  contentType === "code" ? "font-mono" : ""
+                }`}
+              />
+            </>
           )}
           {editingContent && (
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -414,7 +484,15 @@ export function AcademicFolderContentAdmin({
             </label>
           )}
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={saving || !contentTitle.trim()}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                saving ||
+                !contentTitle.trim() ||
+                (editingContent?.contentType !== "file" && !contentBody.trim())
+              }
+            >
               {saving ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : (
@@ -422,7 +500,7 @@ export function AcademicFolderContentAdmin({
               )}
               {editingContent ? "Save Content" : "Add Content"}
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={resetTextForm}>
+            <Button type="button" size="sm" variant="outline" onClick={resetContentForm}>
               Cancel
             </Button>
           </div>
@@ -495,7 +573,9 @@ export function AcademicFolderContentAdmin({
                 <p className="mt-1 text-xs text-muted-foreground">
                   {content.contentType === "file"
                     ? `${content.file?.originalName ?? "File"} · ${content.file ? formatSize(content.file.size) : ""}`
-                    : "Text content"}
+                    : content.contentType === "code"
+                      ? `Code · ${CODE_LANGUAGES.find((item) => item.value === content.language)?.label ?? "Plain Text"}`
+                      : "Text content"}
                   {" · "}
                   {content.isPublished ? "Published" : "Draft"}
                 </p>

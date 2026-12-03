@@ -38,8 +38,22 @@ const updateFolderSchema = z
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0);
+const codeLanguageSchema = z.enum([
+  "javascript",
+  "python",
+  "java",
+  "c",
+  "cpp",
+  "html",
+  "css",
+  "json",
+  "sql",
+  "bash",
+  "plain-text",
+]);
 const textContentSchema = z
   .object({
+    contentType: z.literal("text").optional().default("text"),
     title: z.string().trim().min(1).max(200),
     textContent: z
       .string()
@@ -50,15 +64,37 @@ const textContentSchema = z
     allowDuplicate: z.boolean().optional().default(false),
   })
   .strict();
+const codeContentSchema = z
+  .object({
+    contentType: z.literal("code"),
+    title: z.string().trim().min(1).max(200),
+    codeContent: z
+      .string()
+      .min(1)
+      .max(1_000_000)
+      .refine((value) => value.trim().length > 0),
+    language: codeLanguageSchema,
+    isPublished: z.boolean().optional().default(true),
+  })
+  .strict();
+const createContentSchema = z.union([textContentSchema, codeContentSchema]);
 const updateContentSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
+    contentType: z.enum(["text", "code"]).optional(),
     textContent: z
       .string()
       .min(1)
       .max(1_000_000)
       .refine((value) => value.trim().length > 0)
       .optional(),
+    codeContent: z
+      .string()
+      .min(1)
+      .max(1_000_000)
+      .refine((value) => value.trim().length > 0)
+      .optional(),
+    language: codeLanguageSchema.optional(),
     isPublished: z.boolean().optional(),
   })
   .strict()
@@ -125,11 +161,18 @@ function folderSummary(folder) {
 }
 
 function contentSummary(content) {
+  const contentType = content.contentType ?? (content.file ? "file" : "text");
   return {
     id: String(content._id),
-    contentType: content.contentType,
+    contentType,
     title: content.title,
-    ...(content.contentType === "text" ? { textContent: content.textContent } : {}),
+    ...(contentType === "text" ? { textContent: content.textContent ?? "" } : {}),
+    ...(contentType === "code"
+      ? {
+          codeContent: content.codeContent ?? "",
+          language: content.language ?? "plain-text",
+        }
+      : {}),
     ...(content.file
       ? {
           file: {
@@ -150,7 +193,7 @@ function contentSummary(content) {
 function deduplicateVisibleText(contents) {
   const seen = new Set();
   return contents.filter((content) => {
-    if (content.contentType !== "text") return true;
+    if ((content.contentType ?? (content.file ? "file" : "text")) !== "text") return true;
     const normalized = (content.textContent ?? "").replace(/\s+/g, " ").trim();
     if (seen.has(normalized)) return false;
     seen.add(normalized);
@@ -482,13 +525,16 @@ adminRouter.post("/folders/:folderId/content", async (req, res, next) => {
   try {
     if (!validId(req.params.folderId))
       return res.status(400).json({ message: "Invalid academic folder ID." });
-    const { allowDuplicate, ...data } = textContentSchema.parse(req.body);
+    const parsedContent = createContentSchema.parse(req.body);
+    const allowDuplicate = parsedContent.contentType === "text" && parsedContent.allowDuplicate;
+    const data = { ...parsedContent };
+    if (data.contentType === "text") delete data.allowDuplicate;
     const folder = await AcademicFolder.findById(req.params.folderId).select("_id");
     if (!folder) return res.status(404).json({ message: "Academic folder not found." });
-    if (!allowDuplicate) {
+    if (data.contentType === "text" && !allowDuplicate) {
       const duplicate = await FolderContent.exists({
         folderId: folder._id,
-        contentType: "text",
+        $or: [{ contentType: "text" }, { contentType: { $exists: false } }],
         title: data.title,
         textContent: data.textContent,
       });
@@ -502,13 +548,12 @@ adminRouter.post("/folders/:folderId/content", async (req, res, next) => {
     const content = await FolderContent.create({
       ...data,
       folderId: folder._id,
-      contentType: "text",
       displayOrder: (lastContent?.displayOrder ?? -1) + 1,
     });
     res.status(201).json({ content: contentSummary(content) });
   } catch (error) {
     if (error.name === "ZodError")
-      return res.status(400).json({ message: "Provide a title and text content." });
+      return res.status(400).json({ message: "Provide a valid content type, title and body." });
     next(error);
   }
 });
@@ -542,8 +587,35 @@ adminRouter.patch("/folders/:folderId/content/:contentId", async (req, res, next
       folderId: req.params.folderId,
     });
     if (!content) return res.status(404).json({ message: "Folder content not found." });
-    if (content.contentType === "file" && data.textContent !== undefined)
-      return res.status(400).json({ message: "File content cannot be changed to text." });
+    const currentType = content.contentType ?? (content.file ? "file" : "text");
+    const nextType = data.contentType ?? currentType;
+    if (
+      currentType === "file" &&
+      (data.contentType !== undefined ||
+        data.textContent !== undefined ||
+        data.codeContent !== undefined ||
+        data.language !== undefined)
+    ) {
+      return res.status(400).json({ message: "File content type cannot be changed." });
+    }
+    if (nextType === "code" && currentType !== "code" && data.codeContent === undefined)
+      return res.status(400).json({ message: "Code content is required when changing to Code." });
+    if (nextType === "text" && currentType !== "text" && data.textContent === undefined)
+      return res.status(400).json({ message: "Text content is required when changing to Text." });
+    if (nextType === "code" && data.language === undefined && currentType !== "code")
+      return res.status(400).json({ message: "Choose a programming language for Code content." });
+    if (nextType === "text" && data.codeContent !== undefined)
+      return res.status(400).json({ message: "Text content cannot include code content." });
+    if (nextType === "code" && data.textContent !== undefined)
+      return res.status(400).json({ message: "Code content cannot include text content." });
+    if (currentType !== nextType) {
+      content.contentType = nextType;
+      if (nextType === "code") content.textContent = "";
+      else {
+        content.codeContent = undefined;
+        content.language = undefined;
+      }
+    }
     Object.assign(content, data);
     await content.save();
     res.json({ content: contentSummary(content) });

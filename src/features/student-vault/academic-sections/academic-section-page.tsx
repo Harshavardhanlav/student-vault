@@ -8,6 +8,7 @@ import {
   type AcademicFolderPage as FolderPageData,
   type FolderContent,
 } from "../services/academicSectionService";
+import { CodeBlock } from "./CodeBlock";
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -162,6 +163,16 @@ export function AcademicSectionPage({ slug, folderId }: { slug: string; folderId
                           {content.title}
                         </h2>
                         <FormattedText text={content.textContent ?? ""} />
+                      </>
+                    ) : content.contentType === "code" ? (
+                      <>
+                        <h2 className="mb-3 text-sm font-semibold text-[#F47721]">
+                          {content.title}
+                        </h2>
+                        <CodeBlock
+                          code={content.codeContent ?? ""}
+                          language={content.language ?? "plain-text"}
+                        />
                       </>
                     ) : (
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

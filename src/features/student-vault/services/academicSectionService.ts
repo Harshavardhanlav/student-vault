@@ -25,9 +25,11 @@ export interface AcademicSection {
 
 export interface FolderContent {
   id: string;
-  contentType: "text" | "file";
+  contentType: "text" | "code" | "file";
   title: string;
   textContent?: string;
+  codeContent?: string;
+  language?: CodeLanguage;
   file?: {
     originalName: string;
     fileType: string;
@@ -39,6 +41,26 @@ export interface FolderContent {
   createdAt: string;
   updatedAt: string;
 }
+
+export const CODE_LANGUAGES = [
+  { value: "javascript", label: "JavaScript" },
+  { value: "python", label: "Python" },
+  { value: "java", label: "Java" },
+  { value: "c", label: "C" },
+  { value: "cpp", label: "C++" },
+  { value: "html", label: "HTML" },
+  { value: "css", label: "CSS" },
+  { value: "json", label: "JSON" },
+  { value: "sql", label: "SQL" },
+  { value: "bash", label: "Bash" },
+  { value: "plain-text", label: "Plain Text" },
+] as const;
+
+export type CodeLanguage = (typeof CODE_LANGUAGES)[number]["value"];
+
+export type NewFolderContent =
+  | { contentType: "text"; title: string; textContent: string; allowDuplicate?: boolean }
+  | { contentType: "code"; title: string; codeContent: string; language: CodeLanguage };
 
 export interface AcademicFolderPage {
   section: Omit<AcademicSection, "folders">;
@@ -119,19 +141,25 @@ export const academicSectionService = {
       headers: jsonHeaders,
       body: JSON.stringify({ ids }),
     }),
-  createText: (
-    folderId: string,
-    data: { title: string; textContent: string; allowDuplicate?: boolean },
-  ) =>
+  createContent: (folderId: string, data: NewFolderContent) =>
     apiRequest<{ content: FolderContent }>(`${folderPath(folderId)}/content`, {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify(data),
     }),
+  createText: (
+    folderId: string,
+    data: { title: string; textContent: string; allowDuplicate?: boolean },
+  ) => academicSectionService.createContent(folderId, { contentType: "text", ...data }),
   updateContent: (
     folderId: string,
     contentId: string,
-    data: Partial<Pick<FolderContent, "title" | "textContent" | "isPublished">>,
+    data: Partial<
+      Pick<
+        FolderContent,
+        "title" | "contentType" | "textContent" | "codeContent" | "language" | "isPublished"
+      >
+    >,
   ) =>
     apiRequest<{ content: FolderContent }>(
       `${folderPath(folderId)}/content/${encodeURIComponent(contentId)}`,
