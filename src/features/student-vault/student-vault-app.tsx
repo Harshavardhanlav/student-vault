@@ -1,17 +1,11 @@
 import {
-  Activity,
   Archive,
   ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
-  Bell,
-  BookMarked,
   BookOpen,
   CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
   ChevronRight,
-  CircleHelp,
   Clock3,
   Code2,
   Copy,
@@ -20,7 +14,6 @@ import {
   FileArchive,
   FileCode2,
   FileImage,
-  FilePlus2,
   FileText,
   Filter,
   Folder,
@@ -31,28 +24,31 @@ import {
   Image as ImageIcon,
   LayoutDashboard,
   LayoutGrid,
+  LoaderCircle,
   Link2,
   List,
   LockKeyhole,
+  LogOut,
   Menu,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
+  PinOff,
+  Pencil,
   Plus,
   QrCode,
   Search,
-  Settings,
-  Share2,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Upload,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import {
   useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -60,11 +56,10 @@ import {
   type DragEvent,
   type FormEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
+import { Link } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -80,62 +75,67 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Progress } from "@/components/ui/progress";
-import {
-  activityLog,
-  personalFiles,
-  resourceShortcuts,
-  resourceTree,
-  type FileKind,
-  type ResourceFolder,
-  type VaultFile,
-} from "./mock-data";
+import { privateFolderService } from "./services/privateFolderService";
+import { adminService } from "./services/adminService";
+import { resourceService } from "./services/resourceService";
+import type { ResourceFile, ResourceTreeNode } from "./services/resourceService";
+import { fileService } from "./services/fileService";
+import { analyticsService } from "./services/analyticsService";
+import type { FileKind, ResourceFolder, VaultFile } from "./types";
+import { VivaAdminManager } from "./viva/viva-admin-manager";
+import { VIVA_SUBJECTS } from "./viva/types";
 
-type ViewKey = "dashboard" | "files" | "resources" | "private" | "recent" | "shared" | "admin" | "help";
-type PrivateStage = "hub" | "create" | "access" | "created" | "viewer";
+type ViewKey = "dashboard" | "resources" | "private" | "recent" | "admin";
+type PrivateStage = "hub" | "create" | "access" | "manage" | "created" | "viewer";
 type FileGroup = "All files" | "PDF" | "Documents" | "Images" | "Archives" | "Code";
-type MockUpload = { id: string; name: string; size: string; kind: FileKind; progress: number };
+type PendingUpload = { id: string; name: string; size: string; kind: FileKind; file: File };
+type AcademicUploadTarget = {
+  branch: "CSE";
+  yearFolderId: string;
+  academicYear: string;
+  semesterFolderId: string;
+  semester: string;
+  subjectFolderId: string;
+  subject: string;
+};
+const NEW_RESOURCE_FOLDER = "__create_new_resource_folder__";
 type PrivateFolderInfo = {
+  id: string;
   name: string;
   description: string;
-  code: string;
-  pin: string;
   expiryLabel: string;
   expiresAt: number;
   files: VaultFile[];
   owner: boolean;
+  ownerToken?: string;
+  viewerToken?: string;
+  viewerLink?: string;
+  qrImageData?: string;
+  passcode?: string;
+  shareEnabled: boolean;
 };
 
 const navigation: { id: ViewKey; label: string; icon: LucideIcon }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "files", label: "My files", icon: FolderOpen },
-  { id: "resources", label: "Academic resources", icon: BookOpen },
+  { id: "resources", label: "CSE Resources", icon: BookOpen },
   { id: "private", label: "Private folder", icon: FolderLock },
   { id: "recent", label: "Recent files", icon: Clock3 },
-  { id: "shared", label: "Shared files", icon: Users },
-];
-
-const categoryConfig: { label: string; group: FileGroup; icon: LucideIcon; note: string }[] = [
-  { label: "Documents", group: "Documents", icon: FileText, note: "Word & text files" },
-  { label: "PDFs", group: "PDF", icon: FileText, note: "Notes & handouts" },
-  { label: "Images", group: "Images", icon: ImageIcon, note: "Photos & diagrams" },
-  { label: "Other files", group: "Archives", icon: Archive, note: "Code & archives" },
 ];
 
 const typeFilters: FileGroup[] = ["All files", "PDF", "Documents", "Images", "Archives", "Code"];
 
 function fileGroup(file: VaultFile): Exclude<FileGroup, "All files"> {
   if (file.kind === "PDF") return "PDF";
-  if (file.kind === "DOCX") return "Documents";
-  if (file.kind === "JPG" || file.kind === "PNG") return "Images";
-  if (file.kind === "ZIP") return "Archives";
+  if (["DOC", "DOCX", "PPT", "PPTX", "XLS", "XLSX", "TXT"].includes(file.kind)) return "Documents";
+  if (["JPG", "PNG", "WEBP"].includes(file.kind)) return "Images";
+  if (file.kind === "ZIP" || file.kind === "RAR") return "Archives";
   return "Code";
 }
 
 function fileIcon(kind: FileKind): LucideIcon {
-  if (kind === "PDF" || kind === "DOCX") return FileText;
-  if (kind === "JPG" || kind === "PNG") return FileImage;
-  if (kind === "ZIP") return FileArchive;
+  if (["PDF", "DOC", "DOCX", "PPT", "PPTX", "XLS", "XLSX", "TXT"].includes(kind)) return FileText;
+  if (["JPG", "PNG", "WEBP"].includes(kind)) return FileImage;
+  if (kind === "ZIP" || kind === "RAR") return FileArchive;
   return FileCode2;
 }
 
@@ -155,30 +155,84 @@ function sizeInBytes(label: string) {
 
 function kindFromName(name: string): FileKind {
   const extension = name.split(".").pop()?.toLowerCase();
-  if (extension === "docx" || extension === "doc" || extension === "txt") return "DOCX";
+  if (extension === "doc") return "DOC";
+  if (extension === "docx") return "DOCX";
+  if (extension === "ppt") return "PPT";
+  if (extension === "pptx") return "PPTX";
+  if (extension === "xls") return "XLS";
+  if (extension === "xlsx") return "XLSX";
+  if (extension === "txt") return "TXT";
   if (extension === "jpg" || extension === "jpeg") return "JPG";
-  if (extension === "png" || extension === "webp") return "PNG";
-  if (extension === "zip" || extension === "rar") return "ZIP";
+  if (extension === "png") return "PNG";
+  if (extension === "webp") return "WEBP";
+  if (extension === "zip") return "ZIP";
+  if (extension === "rar") return "RAR";
   if (extension === "py") return "PY";
   if (extension === "java" || extension === "js" || extension === "cpp") return "JAVA";
   return "PDF";
 }
 
 function gatherFiles(node: ResourceFolder): VaultFile[] {
-  return [
-    ...(node.files ?? []),
-    ...(node.folders ?? []).flatMap((folder) => gatherFiles(folder)),
-  ];
+  return [...(node.files ?? []), ...(node.folders ?? []).flatMap((folder) => gatherFiles(folder))];
 }
 
-function getResourceFolder(path: string[]) {
-  let node = resourceTree;
+function getResourceFolder(root: ResourceFolder, path: string[]) {
+  let node = root;
   for (const part of path) {
     const next = node.folders?.find((folder) => folder.name === part);
     if (!next) break;
     node = next;
   }
   return node;
+}
+
+function mapResourceTree(node: ResourceTreeNode): ResourceFolder {
+  return {
+    id: node.id,
+    name: node.name,
+    ...(node.academicYear ? { academicYear: node.academicYear } : {}),
+    ...(node.semester ? { semester: node.semester } : {}),
+    folders: node.folders.map((folder) => mapResourceTree(folder)),
+    files: node.files.map((file) => {
+      const name = file.displayName || file.originalName || file.name || "Untitled file";
+      const folderId = file.folderId ?? node.id;
+      return {
+        id: file.id || file._id || "",
+        name,
+        kind: kindFromName(name),
+        size: formatSize(file.size),
+        uploaded: formatDate(file.uploadedAt || file.uploaded),
+        modified: formatDate(file.updatedAt || file.modified),
+        folder: node.name,
+        ...(folderId ? { folderId } : {}),
+        pinned: file.pinned ?? false,
+      };
+    }),
+  };
+}
+
+function formatDate(value?: string) {
+  return value ? new Date(value).toLocaleDateString() : "Recently";
+}
+
+function mapRecentFile(file: ResourceFile): VaultFile {
+  const name = file.displayName || file.originalName || file.name || "Untitled file";
+  return {
+    id: file.id || file._id || "",
+    name,
+    kind: kindFromName(name),
+    size: formatSize(file.size),
+    uploaded: formatDate(file.uploadedAt),
+    modified: formatDate(file.updatedAt),
+    folder: "CSE resources",
+    ...(file.folderId ? { folderId: file.folderId } : {}),
+    pinned: file.pinned ?? false,
+  };
+}
+
+function mapPinnedFile(file: ResourceFile): VaultFile {
+  const mapped = mapRecentFile(file);
+  return { ...mapped, pinned: true };
 }
 
 function countdown(expiresAt: number, now: number | null) {
@@ -192,38 +246,40 @@ function countdown(expiresAt: number, now: number | null) {
   return `${hours}h ${minutes}m ${remaining}s remaining`;
 }
 
-function QRPattern() {
-  const cells = Array.from({ length: 21 * 21 }, (_, index) => {
-    const row = Math.floor(index / 21);
-    const column = index % 21;
-    const finder = (x: number, y: number) => {
-      const localX = column - x;
-      const localY = row - y;
-      if (localX < 0 || localX > 6 || localY < 0 || localY > 6) return null;
-      return localX === 0 || localX === 6 || localY === 0 || localY === 6 || (localX >= 2 && localX <= 4 && localY >= 2 && localY <= 4);
-    };
-    const inTopLeft = finder(0, 0);
-    const inTopRight = finder(14, 0);
-    const inBottomLeft = finder(0, 14);
-    const filled = inTopLeft ?? inTopRight ?? inBottomLeft ?? ((row * 17 + column * 11 + row * column) % 7 < 3);
-    return filled ? { x: column + 4, y: row + 4, key: index } : null;
-  }).filter((cell) => cell !== null);
-
+function FileKindBadge({ kind }: { kind: FileKind }) {
+  const group = fileGroup({
+    id: "",
+    name: "",
+    kind,
+    size: "",
+    uploaded: "",
+    modified: "",
+    folder: "",
+  });
+  const color =
+    group === "Code"
+      ? "text-success bg-success/10"
+      : group === "Archives"
+        ? "text-warning bg-warning/10"
+        : group === "Images"
+          ? "text-muted-foreground bg-secondary"
+          : "text-primary bg-primary/10";
   return (
-    <svg viewBox="0 0 29 29" className="h-48 w-48 rounded-md bg-background p-3 text-foreground" role="img" aria-label="Simulated folder QR code">
-      <rect x="0" y="0" width="29" height="29" className="fill-background" />
-      {cells.map((cell) => cell && <rect key={cell.key} x={cell.x} y={cell.y} width="1" height="1" className="fill-foreground" />)}
-    </svg>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] font-semibold ${color}`}
+    >
+      {kind}
+    </span>
   );
 }
 
-function FileKindBadge({ kind }: { kind: FileKind }) {
-  const group = fileGroup({ id: "", name: "", kind, size: "", uploaded: "", modified: "", folder: "" });
-  const color = group === "Code" ? "text-success bg-success/10" : group === "Archives" ? "text-warning bg-warning/10" : group === "Images" ? "text-muted-foreground bg-secondary" : "text-primary bg-primary/10";
-  return <span className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] font-semibold ${color}`}>{kind}</span>;
-}
-
-function StudentVaultApp() {
+function StudentVaultApp({
+  viewerToken: sharedViewerToken,
+  ownerToken: ownerManagementToken,
+}: {
+  viewerToken?: string;
+  ownerToken?: string;
+}) {
   const [activeView, setActiveView] = useState<ViewKey>("dashboard");
   const [privateStage, setPrivateStage] = useState<PrivateStage>("hub");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -233,62 +289,132 @@ function StudentVaultApp() {
   const [fileFilter, setFileFilter] = useState<FileGroup>("All files");
   const [sortBy, setSortBy] = useState("name");
   const [fileLayout, setFileLayout] = useState<"grid" | "list">("grid");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [files, setFiles] = useState<VaultFile[]>(personalFiles);
-  const [adminUploads, setAdminUploads] = useState<VaultFile[]>([]);
-  const [adminSubjects, setAdminSubjects] = useState(["Data Structures", "Operating Systems", "Database Management", "Python Lab"]);
+  const [files, setFiles] = useState<VaultFile[]>([]);
+  const [pinnedFiles, setPinnedFiles] = useState<VaultFile[]>([]);
+  const [resourceTree, setResourceTree] = useState<ResourceFolder>({
+    name: "Academic Resources",
+    folders: [],
+    files: [],
+  });
+  const [loadingResources, setLoadingResources] = useState(true);
+  const [resourceError, setResourceError] = useState("");
+  const [adminOverview, setAdminOverview] = useState<Awaited<
+    ReturnType<typeof analyticsService.overview>
+  > | null>(null);
+  const [adminError, setAdminError] = useState("");
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminSessionChecked, setAdminSessionChecked] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [resourcePath, setResourcePath] = useState<string[]>([]);
   const [previewFile, setPreviewFile] = useState<VaultFile | null>(null);
-  const [previewPage, setPreviewPage] = useState(1);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [previewZoom, setPreviewZoom] = useState(100);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [subjectDialogOpen, setSubjectDialogOpen] = useState(false);
   const [newSubject, setNewSubject] = useState("");
-  const [settings, setSettings] = useState({ compactCards: false, showExtensions: true });
   const [toast, setToast] = useState("");
   const [now, setNow] = useState<number | null>(null);
   const [folderName, setFolderName] = useState("");
   const [folderDescription, setFolderDescription] = useState("");
-  const [folderPin, setFolderPin] = useState("");
   const [expirySeconds, setExpirySeconds] = useState("86400");
-  const [uploads, setUploads] = useState<MockUpload[]>([]);
+  const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const [createFiles, setCreateFiles] = useState<File[]>([]);
+  const [privateUploading, setPrivateUploading] = useState(false);
   const [formError, setFormError] = useState("");
-  const [showPin, setShowPin] = useState(false);
-  const [accessCode, setAccessCode] = useState("VAULT-8492");
-  const [accessPin, setAccessPin] = useState("1234");
+  const [accessPasscode, setAccessPasscode] = useState("");
+  const [accessLoading, setAccessLoading] = useState(false);
   const [accessError, setAccessError] = useState("");
+  const [ownerAccessToken, setOwnerAccessToken] = useState("");
+  const [ownerAccessLoading, setOwnerAccessLoading] = useState(false);
+  const [ownerAccessError, setOwnerAccessError] = useState("");
   const [privateFolder, setPrivateFolder] = useState<PrivateFolderInfo | null>(null);
-  const [publicUploadLabel, setPublicUploadLabel] = useState("");
+  const [adminDialogOpen, setAdminDialogOpen] = useState(false);
+  const [adminUsername, setAdminUsername] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [adminLoginLoading, setAdminLoginLoading] = useState(false);
+  const copyrightClicks = useRef<number[]>([]);
   const createInputRef = useRef<HTMLInputElement>(null);
   const viewerInputRef = useRef<HTMLInputElement>(null);
-  const adminInputRef = useRef<HTMLInputElement>(null);
 
-  const resourceFiles = useMemo(() => gatherFiles(resourceTree), []);
+  const loadOwnerFolder = useCallback(async (ownerToken: string) => {
+    setOwnerAccessLoading(true);
+    setOwnerAccessError("");
+    try {
+      const { folder } = await privateFolderService.owner(ownerToken);
+      const expiresAt = new Date(folder.expiresAt).getTime();
+      setPrivateFolder({
+        id: folder.id,
+        name: folder.folderName,
+        description: folder.description,
+        expiryLabel: countdown(expiresAt, Date.now()),
+        expiresAt,
+        files: folder.files.map((file) => ({
+          id: file.id,
+          name: file.name,
+          kind: kindFromName(file.name),
+          size: formatSize(file.size),
+          uploaded: formatDate(file.uploaded),
+          modified: formatDate(file.uploaded),
+          folder: folder.folderName,
+          privateFolderId: folder.id,
+        })),
+        owner: true,
+        ownerToken,
+        viewerLink: "",
+        shareEnabled: folder.shareEnabled,
+      });
+      setOwnerAccessToken("");
+      setPrivateStage("viewer");
+      setNow(Date.now());
+    } catch (error) {
+      setOwnerAccessError(
+        error instanceof Error ? error.message : "Could not verify the owner token.",
+      );
+    } finally {
+      setOwnerAccessLoading(false);
+    }
+  }, []);
+  const resourceFiles = useMemo(() => gatherFiles(resourceTree), [resourceTree]);
   const allFiles = useMemo(
-    () => [...files, ...resourceFiles, ...adminUploads, ...(privateFolder?.files ?? [])],
-    [files, resourceFiles, adminUploads, privateFolder],
+    () => [...files, ...resourceFiles, ...(privateFolder?.files ?? [])],
+    [files, resourceFiles, privateFolder],
   );
-  const resourceFolder = getResourceFolder(resourcePath);
-  const title = navigation.find((item) => item.id === activeView)?.label ?? (activeView === "admin" ? "Admin dashboard" : "Help & about");
+  const resourceFolder = getResourceFolder(resourceTree, resourcePath);
+  const privateViewerLink =
+    privateFolder?.viewerLink ??
+    (privateFolder?.owner && privateFolder.viewerToken
+      ? `${typeof window === "undefined" ? "" : window.location.origin}/folder/${privateFolder.viewerToken}`
+      : "");
+  const privateOwnerLink =
+    privateFolder?.ownerToken && typeof window !== "undefined"
+      ? `${window.location.origin}/folder/owner/${privateFolder.ownerToken}`
+      : "";
+  const title = navigation.find((item) => item.id === activeView)?.label ?? "Admin dashboard";
   const activeFileList = useMemo(() => {
-    let result = activeView === "shared" ? files.filter((file) => file.shared) : activeView === "recent" ? [...files] : [...files];
-    if (fileFilter !== "All files") result = result.filter((file) => fileGroup(file) === fileFilter);
+    let result = [...files];
+    if (fileFilter !== "All files")
+      result = result.filter((file) => fileGroup(file) === fileFilter);
     if (globalSearch.trim()) {
       const query = globalSearch.toLowerCase();
-      result = result.filter((file) => `${file.name} ${file.kind} ${file.folder}`.toLowerCase().includes(query));
+      result = result.filter((file) =>
+        `${file.name} ${file.kind} ${file.folder}`.toLowerCase().includes(query),
+      );
     }
     if (sortBy === "name") result.sort((a, b) => a.name.localeCompare(b.name));
     if (sortBy === "size") result.sort((a, b) => sizeInBytes(b.size) - sizeInBytes(a.size));
-    if (sortBy === "date") result.sort((a, b) => b.id.localeCompare(a.id));
-    if (activeView === "recent") result.reverse();
+    if (sortBy === "date") result.sort((a, b) => b.uploaded.localeCompare(a.uploaded));
     return result;
-  }, [activeView, files, fileFilter, globalSearch, sortBy]);
+  }, [files, fileFilter, globalSearch, sortBy]);
   const globalMatches = useMemo(() => {
     const query = globalSearch.trim().toLowerCase();
     if (!query) return [];
-    return allFiles.filter((file) => `${file.name} ${file.kind} ${file.folder}`.toLowerCase().includes(query)).slice(0, 5);
+    return allFiles
+      .filter((file) => `${file.name} ${file.kind} ${file.folder}`.toLowerCase().includes(query))
+      .slice(0, 5);
   }, [allFiles, globalSearch]);
 
   useEffect(() => {
@@ -298,16 +424,206 @@ function StudentVaultApp() {
     return () => window.clearInterval(timer);
   }, [privateStage]);
 
+  useEffect(() => {
+    let active = true;
+    adminService
+      .session()
+      .then(({ admin }) => {
+        if (active) setAdminAuthenticated(Boolean(admin));
+      })
+      .catch(() => {
+        if (active) setAdminAuthenticated(false);
+      })
+      .finally(() => {
+        if (active) setAdminSessionChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingResources(true);
+    setResourceError("");
+
+    Promise.all([resourceService.tree(), resourceService.recent(1, 20), resourceService.pinned()])
+      .then(([treeResponse, recentResponse, pinnedResponse]) => {
+        if (!active) return;
+        setResourceTree(mapResourceTree(treeResponse.tree));
+        setFiles(recentResponse.files.map(mapRecentFile));
+        setPinnedFiles(pinnedResponse.files.map(mapPinnedFile));
+      })
+      .catch((error) => {
+        if (active)
+          setResourceError(error instanceof Error ? error.message : "Could not load resources.");
+      })
+      .finally(() => {
+        if (active) setLoadingResources(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    if (!ownerManagementToken) return;
+    setActiveView("private");
+    setPrivateStage("manage");
+    setOwnerAccessToken(ownerManagementToken);
+    void loadOwnerFolder(ownerManagementToken);
+  }, [ownerManagementToken, loadOwnerFolder]);
+
+  useEffect(() => {
+    if (!sharedViewerToken) return;
+    setActiveView("private");
+    setPrivateStage("access");
+    setAccessPasscode("");
+    setAccessError("");
+  }, [sharedViewerToken]);
+
+  useEffect(() => {
+    let active = true;
+    if (!previewFile) {
+      setPreviewUrl(null);
+      setPreviewError("");
+      setPreviewLoading(false);
+      return;
+    }
+
+    setPreviewUrl(null);
+    setPreviewError("");
+    setPreviewLoading(true);
+    const loadPreview = async () => {
+      try {
+        const url =
+          previewFile.privateFolderId && privateFolder
+            ? await privateFolderService.file(
+                privateFolder.owner ? privateFolder.ownerToken : undefined,
+                privateFolder.viewerToken,
+                previewFile.privateFolderId,
+                previewFile.id,
+                "preview",
+              )
+            : fileService.preview(previewFile.id);
+        if (active) setPreviewUrl(url);
+        else if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      } catch (error) {
+        if (active)
+          setPreviewError(error instanceof Error ? error.message : "Could not load preview.");
+      } finally {
+        if (active) setPreviewLoading(false);
+      }
+    };
+    void loadPreview();
+    return () => {
+      active = false;
+    };
+  }, [previewFile, privateFolder]);
+
   function notify(message: string) {
     setToast(message);
     window.setTimeout(() => setToast(""), 2800);
   }
 
-  function navigateTo(view: ViewKey) {
+  async function loadAdminAnalytics() {
+    setAdminLoading(true);
+    setAdminError("");
+    try {
+      setAdminOverview(await analyticsService.overview());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not load admin analytics.";
+      if (/401|authentication|required|expired/i.test(message)) {
+        setAdminAuthenticated(false);
+        setAdminError("Your admin session has expired. Please sign in again.");
+        setAdminDialogOpen(true);
+      } else {
+        setAdminError(message);
+      }
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  function handleCopyrightClick() {
+    if (!adminSessionChecked || adminAuthenticated) return;
+    const now = Date.now();
+    copyrightClicks.current = [
+      ...copyrightClicks.current.filter((timestamp) => now - timestamp < 3000),
+      now,
+    ];
+    if (copyrightClicks.current.length >= 5) {
+      copyrightClicks.current = [];
+      setAdminError("");
+      setAdminDialogOpen(true);
+    }
+  }
+
+  async function submitAdminLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAdminLoginLoading(true);
+    setAdminError("");
+    try {
+      await adminService.login(adminUsername, adminPassword);
+      setAdminAuthenticated(true);
+      setAdminSessionChecked(true);
+      setAdminDialogOpen(false);
+      setAdminPassword("");
+      setActiveView("admin");
+      await loadAdminAnalytics();
+      notify("Admin login successful.");
+    } catch (error) {
+      setAdminAuthenticated(false);
+      setAdminError(error instanceof Error ? error.message : "Admin login failed.");
+    } finally {
+      setAdminLoginLoading(false);
+    }
+  }
+
+  async function logoutAdmin() {
+    try {
+      await adminService.logout();
+      setAdminAuthenticated(false);
+      setAdminSessionChecked(true);
+      setAdminOverview(null);
+      setAdminError("");
+      setActiveView("dashboard");
+      notify("Admin logged out.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not log out.");
+    }
+  }
+
+  async function navigateTo(view: ViewKey) {
+    if (view === "admin") {
+      try {
+        const { admin } = await adminService.session();
+        if (!admin) {
+          setAdminAuthenticated(false);
+          setAdminDialogOpen(true);
+          setAdminError("Please sign in with an administrator account.");
+          return;
+        }
+        setAdminAuthenticated(true);
+        setAdminSessionChecked(true);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not authenticate admin.";
+        if (/401|authentication|expired/i.test(message)) {
+          setAdminAuthenticated(false);
+          setAdminDialogOpen(true);
+          setAdminError("Your admin session has expired. Please sign in again.");
+          return;
+        }
+        setAdminError(message);
+        setActiveView("admin");
+        return;
+      }
+      await loadAdminAnalytics();
+    }
     setActiveView(view);
     setMobileMenuOpen(false);
     setGlobalSearch("");
-    setSelectedIds([]);
     if (view === "private") setPrivateStage("hub");
   }
 
@@ -319,12 +635,43 @@ function StudentVaultApp() {
     setMobileMenuOpen(false);
   }
 
-  function toggleSelected(id: string, checked: boolean) {
-    setSelectedIds((current) => checked ? [...new Set([...current, id])] : current.filter((entry) => entry !== id));
+  function downloadAcademicFile(file: VaultFile) {
+    if (!file.id) {
+      notify("This file is missing its database identifier.");
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = fileService.download(file.id);
+    link.download = file.name;
+    link.rel = "noopener noreferrer";
+    link.click();
   }
 
-  function mockDownload(file: VaultFile) {
-    notify(`Download prepared: ${file.name}`);
+  async function downloadFile(file: VaultFile) {
+    try {
+      if (file.privateFolderId && privateFolder) {
+        const url = await privateFolderService.file(
+          privateFolder.owner ? privateFolder.ownerToken : undefined,
+          privateFolder.viewerToken,
+          file.privateFolderId,
+          file.id,
+          "download",
+        );
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file.name;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        downloadAcademicFile(file);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not download file.");
+    }
+  }
+
+  function openFilePreview(file: VaultFile) {
+    setPreviewFile(file);
   }
 
   async function copyText(value: string, message: string) {
@@ -337,15 +684,15 @@ function StudentVaultApp() {
   }
 
   function addUploads(fileList: File[]) {
+    setCreateFiles((current) => [...current, ...fileList]);
     const next = fileList.map((file) => ({
       id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
       name: file.name,
       size: formatSize(file.size),
       kind: kindFromName(file.name),
-      progress: 18,
+      file,
     }));
     setUploads((current) => [...current, ...next]);
-    window.setTimeout(() => setUploads((current) => current.map((upload) => ({ ...upload, progress: 100 }))), 360);
   }
 
   function onCreateFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -358,133 +705,426 @@ function StudentVaultApp() {
     addUploads(Array.from(event.dataTransfer.files));
   }
 
-  function handleCreateFolder(event: FormEvent<HTMLFormElement>) {
+  async function handleCreateFolder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!folderName.trim()) {
       setFormError("Enter a folder name to continue.");
       return;
     }
-    if (folderPin.trim().length < 4) {
-      setFormError("Use a PIN or passcode with at least 4 characters.");
-      return;
+    setPrivateUploading(true);
+    try {
+      const formData = new FormData();
+      formData.set("folderName", folderName.trim());
+      formData.set("description", folderDescription.trim());
+      formData.set("expirySeconds", expirySeconds);
+      createFiles.forEach((file) => formData.append("files", file));
+      const response = await privateFolderService.create(formData);
+      if (!response.ownerManagementSecret || !response.accessPasscode || !response.viewerToken) {
+        throw new Error("The API did not return the private folder access tokens.");
+      }
+      const folder = response.folder;
+      const expiryLabel =
+        expirySeconds === "3600"
+          ? "1 hour"
+          : expirySeconds === "86400"
+            ? "1 day"
+            : expirySeconds === "604800"
+              ? "7 days"
+              : "30 days";
+      const privateFiles = folder.files.map((file) => ({
+        id: file.id,
+        name: file.name,
+        kind: kindFromName(file.name),
+        size: formatSize(file.size),
+        uploaded: formatDate(file.uploaded),
+        modified: formatDate(file.uploaded),
+        folder: folder.folderName,
+        privateFolderId: folder.id,
+      }));
+      setPrivateFolder({
+        id: folder.id,
+        name: folder.folderName,
+        description: folder.description,
+        passcode: response.accessPasscode,
+        expiryLabel,
+        expiresAt: new Date(folder.expiresAt).getTime(),
+        files: privateFiles,
+        owner: true,
+        ownerToken: response.ownerManagementSecret,
+        viewerToken: response.viewerToken,
+        viewerLink:
+          response.viewerLink ?? `${window.location.origin}/folder/${response.viewerToken}`,
+        ...(response.qrImageData ? { qrImageData: response.qrImageData } : {}),
+        shareEnabled: folder.shareEnabled,
+      });
+      setFormError("");
+      setPrivateStage("created");
+      setNow(Date.now());
+      notify("Private folder created securely.");
+      setUploads([]);
+      setCreateFiles([]);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not create the private folder.");
+    } finally {
+      setPrivateUploading(false);
     }
-    const code = `VAULT-${Math.floor(1000 + Math.random() * 9000)}`;
-    const expiryLabel = expirySeconds === "3600" ? "1 hour" : expirySeconds === "86400" ? "1 day" : expirySeconds === "604800" ? "7 days" : "30 days";
-    const privateFiles = uploads.map((upload, index) => ({
-      id: `private-${Date.now()}-${index}`,
-      name: upload.name,
-      kind: upload.kind,
-      size: upload.size,
-      uploaded: "Just now",
-      modified: "Just now",
-      folder: folderName.trim(),
-    }));
-    setPrivateFolder({
-      name: folderName.trim(),
-      description: folderDescription.trim(),
-      code,
-      pin: folderPin,
-      expiryLabel,
-      expiresAt: Date.now() + Number(expirySeconds) * 1000,
-      files: privateFiles,
-      owner: true,
-    });
-    setFormError("");
-    setPrivateStage("created");
-    setShowPin(false);
-    setNow(Date.now());
   }
 
-  function accessFolder(event: FormEvent<HTMLFormElement>) {
+  async function accessFolder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (accessCode.trim().toUpperCase() !== "VAULT-8492" || accessPin !== "1234") {
-      setAccessError("That folder code and PIN did not match. Try the sample details below.");
+    setAccessLoading(true);
+    setAccessError("");
+    try {
+      const response = await privateFolderService.access(accessPasscode, sharedViewerToken);
+      const folder = response.folder;
+      const expiresAt = new Date(folder.expiresAt).getTime();
+      setPrivateFolder({
+        id: folder.id,
+        name: folder.folderName,
+        description: folder.description,
+        expiryLabel: countdown(expiresAt, Date.now()),
+        expiresAt,
+        files: folder.files.map((file) => ({
+          id: file.id,
+          name: file.name,
+          kind: kindFromName(file.name),
+          size: formatSize(file.size),
+          uploaded: formatDate(file.uploaded),
+          modified: formatDate(file.uploaded),
+          folder: folder.folderName,
+          privateFolderId: folder.id,
+        })),
+        owner: false,
+        viewerToken: response.viewerToken,
+        viewerLink: sharedViewerToken ? window.location.href : "",
+        shareEnabled: folder.shareEnabled,
+      });
+      setAccessError("");
+      setAccessPasscode("");
+      setPrivateStage("viewer");
+      setNow(Date.now());
+    } catch (error) {
+      setAccessError(error instanceof Error ? error.message : "Could not access the folder.");
+    } finally {
+      setAccessLoading(false);
+    }
+  }
+
+  async function managePrivateFolder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await loadOwnerFolder(ownerAccessToken.trim());
+  }
+
+  async function addViewerFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    if (files.length === 0 || !privateFolder) return;
+    event.currentTarget.value = "";
+    if (!privateFolder.ownerToken) {
+      notify("Owner access is required to add files.");
       return;
     }
-    setPrivateFolder({
-      name: "Study group handouts",
-      description: "Revision notes and lab references shared for this week’s study sessions.",
-      code: "VAULT-8492",
-      pin: "1234",
-      expiryLabel: "1 day",
-      expiresAt: Date.now() + 86400000,
-      files: personalFiles.slice(0, 3),
-      owner: false,
-    });
-    setAccessError("");
-    setPrivateStage("viewer");
-    setNow(Date.now());
+    try {
+      await privateFolderService.addOwnerFiles(privateFolder.ownerToken, files);
+      const ownerData = await privateFolderService.owner(privateFolder.ownerToken);
+      const next = ownerData.folder.files.map((file) => ({
+        id: file.id,
+        name: file.name,
+        kind: kindFromName(file.name),
+        size: formatSize(file.size),
+        uploaded: formatDate(file.uploaded),
+        modified: formatDate(file.uploaded),
+        folder: privateFolder.name,
+        privateFolderId: privateFolder.id,
+      }));
+      setPrivateFolder({ ...privateFolder, files: next });
+      notify("Files added to the private folder.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not add files.");
+    }
   }
 
-  function addViewerFiles(event: ChangeEvent<HTMLInputElement>) {
-    if (!event.currentTarget.files || !privateFolder) return;
-    const next = Array.from(event.currentTarget.files).map((file, index) => ({
-      id: `added-${Date.now()}-${index}`,
-      name: file.name,
-      kind: kindFromName(file.name),
-      size: formatSize(file.size),
-      uploaded: "Just now",
-      modified: "Just now",
-      folder: privateFolder.name,
-    }));
-    setPrivateFolder({ ...privateFolder, files: [...privateFolder.files, ...next] });
-    notify("Files added to this mock folder.");
-    event.currentTarget.value = "";
+  async function deleteOwnerFile(file: VaultFile) {
+    if (!privateFolder?.ownerToken) {
+      notify("Owner access is required to delete files.");
+      return;
+    }
+    try {
+      await privateFolderService.deleteOwnerFile(privateFolder.ownerToken, file.id);
+      setPrivateFolder((current) =>
+        current
+          ? { ...current, files: current.files.filter((entry) => entry.id !== file.id) }
+          : current,
+      );
+      notify("File deleted.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not delete the file.");
+    }
   }
 
-  function addPublicResource(event: ChangeEvent<HTMLInputElement>) {
-    const upload = event.currentTarget.files?.[0];
-    if (!upload) return;
-    const file: VaultFile = {
-      id: `admin-${Date.now()}`,
-      name: upload.name,
-      kind: kindFromName(upload.name),
-      size: formatSize(upload.size),
-      uploaded: "Just now",
-      modified: "Just now",
-      folder: "Academic resources",
-      description: "Added in this local admin preview.",
+  async function togglePrivateSharing() {
+    if (!privateFolder?.ownerToken) {
+      notify("Owner access is required to change sharing.");
+      return;
+    }
+    const enableSharing = !privateFolder.shareEnabled;
+    try {
+      const response = await privateFolderService.updateSharing(privateFolder.ownerToken, {
+        shareEnabled: enableSharing,
+        rotateViewerToken: enableSharing,
+      });
+      setPrivateFolder((current) =>
+        current
+          ? {
+              ...current,
+              shareEnabled: response.shareEnabled,
+              ...(response.viewerToken ? { viewerToken: response.viewerToken } : {}),
+              ...(response.viewerLink ? { viewerLink: response.viewerLink } : {}),
+              ...(response.qrImageData ? { qrImageData: response.qrImageData } : {}),
+            }
+          : current,
+      );
+      notify(enableSharing ? "Sharing enabled with a new viewer link." : "Sharing disabled.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not update sharing.");
+    }
+  }
+
+  async function deleteOwnerFolder() {
+    if (!privateFolder?.ownerToken) {
+      notify("Owner access is required.");
+      return;
+    }
+    try {
+      await privateFolderService.deleteOwnerFolder(privateFolder.ownerToken);
+      setPrivateFolder(null);
+      setPrivateStage("hub");
+      notify("Private folder deleted.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not delete private folder.");
+    }
+  }
+
+  async function uploadAcademicFiles(
+    target: AcademicUploadTarget,
+    selectedFiles: File[],
+    onProgress: (progress: number) => void,
+  ) {
+    if (!adminAuthenticated) throw new Error("Admin authentication is required to upload files.");
+    const ensureFolder = async (
+      siblings: ResourceFolder[],
+      selectedId: string,
+      name: string,
+      parentFolder: string | null,
+      metadata: { academicYear?: string; semester?: string } = {},
+    ) => {
+      const selectedFolder = siblings.find((folder) => folder.id === selectedId);
+      if (selectedFolder?.id) return selectedFolder;
+      const folderName = name.trim();
+      if (!folderName) throw new Error("Complete the academic year, semester, and subject fields.");
+      const existingFolder = siblings.find(
+        (folder) => folder.name.toLocaleLowerCase() === folderName.toLocaleLowerCase(),
+      );
+      if (existingFolder?.id) return existingFolder;
+      const created = await resourceService.createFolder({
+        name: folderName,
+        parentFolder,
+        branch: target.branch,
+        ...metadata,
+      });
+      return {
+        id: created.folder._id,
+        name: created.folder.name,
+        folders: [],
+        files: [],
+      } satisfies ResourceFolder;
     };
-    setAdminUploads((current) => [file, ...current]);
-    setPublicUploadLabel(upload.name);
-    notify("Resource added to the local preview.");
-    event.currentTarget.value = "";
+
+    let cse = resourceTree.folders?.find((folder) => folder.name.toUpperCase() === target.branch);
+    if (!cse?.id) {
+      const created = await resourceService.createFolder({
+        name: target.branch,
+        parentFolder: null,
+        branch: target.branch,
+      });
+      cse = {
+        id: created.folder._id,
+        name: created.folder.name,
+        folders: [],
+        files: [],
+      };
+    }
+    if (!cse.id) throw new Error("Could not resolve the CSE resource folder.");
+
+    const yearFolder = await ensureFolder(
+      cse.folders ?? [],
+      target.yearFolderId,
+      target.academicYear,
+      cse.id,
+      { academicYear: target.academicYear },
+    );
+    const semesterFolder = await ensureFolder(
+      yearFolder.folders ?? [],
+      target.semesterFolderId,
+      target.semester,
+      yearFolder.id ?? null,
+      { academicYear: target.academicYear, semester: target.semester },
+    );
+    const subjectFolder = await ensureFolder(
+      semesterFolder.folders ?? [],
+      target.subjectFolderId,
+      target.subject,
+      semesterFolder.id ?? null,
+      { academicYear: target.academicYear, semester: target.semester },
+    );
+    if (!subjectFolder.id) throw new Error("Could not resolve the selected subject folder.");
+
+    await fileService.upload(subjectFolder.id, selectedFiles, onProgress);
+    setReloadKey((key) => key + 1);
   }
 
-  function submitSubject(event: FormEvent<HTMLFormElement>) {
+  async function toggleResourcePin(file: VaultFile) {
+    if (!file.id) return;
+    try {
+      await fileService.setPinned(file.id, !file.pinned);
+      notify(file.pinned ? "Resource unpinned." : "Resource pinned.");
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      if (error instanceof Error && /401|authentication|required|expired/i.test(error.message)) {
+        setAdminAuthenticated(false);
+        setAdminError("Your admin session has expired. Please sign in again.");
+        setAdminDialogOpen(true);
+      }
+      notify(error instanceof Error ? error.message : "Could not update pinned resource.");
+    }
+  }
+
+  async function renameResourceFolder(folder: ResourceFolder) {
+    if (!folder.id) return;
+    const name = window.prompt("Enter a new folder name:", folder.name)?.trim();
+    if (!name || name === folder.name) return;
+    try {
+      await resourceService.updateFolder(folder.id, { name });
+      notify("Folder renamed.");
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not rename folder.");
+    }
+  }
+
+  async function deleteResourceFolder(folder: ResourceFolder) {
+    if (!folder.id || !window.confirm(`Delete the folder "${folder.name}"?`)) return;
+    try {
+      await resourceService.deleteFolder(folder.id);
+      notify("Folder deleted.");
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not delete folder.");
+    }
+  }
+
+  async function deleteResourceFile(file: VaultFile) {
+    if (!file.id || !window.confirm(`Delete the file "${file.name}"?`)) return;
+    try {
+      await fileService.remove(file.id);
+      notify("Academic file deleted.");
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not delete academic file.");
+    }
+  }
+
+  async function replaceResourceFile(fileId: string, event: ChangeEvent<HTMLInputElement>) {
+    const replacement = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!replacement) return;
+    try {
+      await fileService.replace(fileId, replacement);
+      notify("Academic file replaced.");
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not replace academic file.");
+    }
+  }
+
+  async function submitSubject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const subject = newSubject.trim();
     if (!subject) return;
-    setAdminSubjects((current) => current.includes(subject) ? current : [subject, ...current]);
-    setNewSubject("");
-    setSubjectDialogOpen(false);
-    notify(`${subject} added to the mock resource tree.`);
-  }
-
-  function deleteSelected() {
-    setFiles((current) => current.filter((file) => !selectedIds.includes(file.id)));
-    setSelectedIds([]);
-    notify("Selected mock files removed.");
+    try {
+      let cse = resourceTree.folders?.find((folder) => folder.name === "CSE");
+      if (!cse?.id) {
+        const created = await resourceService.createFolder({
+          name: "CSE",
+          parentFolder: null,
+          branch: "CSE",
+        });
+        cse = { id: created.folder._id, name: created.folder.name, folders: [], files: [] };
+      }
+      if (!cse.id) throw new Error("The CSE root folder could not be created.");
+      await resourceService.createFolder({ name: subject, parentFolder: cse.id, branch: "CSE" });
+      setNewSubject("");
+      setSubjectDialogOpen(false);
+      notify(`${subject} folder created.`);
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not create folder.");
+    }
   }
 
   function renderFileActions(file: VaultFile) {
     return (
       <div className="flex items-center justify-end gap-1">
-        <Button type="button" variant="ghost" size="icon" aria-label={`Preview ${file.name}`} title="Preview" onClick={() => { setPreviewFile(file); setPreviewPage(1); setPreviewZoom(100); }}><Eye /></Button>
-        <Button type="button" variant="ghost" size="icon" aria-label={`Download ${file.name}`} title="Download" onClick={() => mockDownload(file)}><ArrowDownToLine /></Button>
-        <Button type="button" variant="ghost" size="icon" aria-label={`More options for ${file.name}`} title="More options" onClick={() => copyText(file.name, "File name copied.")}><MoreHorizontal /></Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={`Preview ${file.name}`}
+          title="Preview"
+          onClick={() => {
+            setPreviewZoom(100);
+            openFilePreview(file);
+          }}
+        >
+          <Eye />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={`Download ${file.name}`}
+          title="Download"
+          onClick={() => void downloadFile(file)}
+        >
+          <ArrowDownToLine />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={`Copy filename for ${file.name}`}
+          title="Copy filename"
+          onClick={() => copyText(file.name, "File name copied.")}
+        >
+          <MoreHorizontal />
+        </Button>
       </div>
     );
   }
 
-  function renderFileTable(list: VaultFile[], selectable = false) {
-    if (!list.length) return <EmptyState icon={FolderOpen} title="No files found" description="Try another search or choose a different file type." />;
+  function renderFileTable(list: VaultFile[]) {
+    if (!list.length)
+      return (
+        <EmptyState
+          icon={FolderOpen}
+          title="No files found."
+          description="Try another search or choose a different file type."
+        />
+      );
     return (
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full min-w-[680px] text-left text-sm">
           <thead className="bg-secondary/55 text-xs uppercase text-muted-foreground">
             <tr>
-              {selectable && <th className="w-11 px-4 py-3"><Checkbox aria-label="Select all visible files" checked={list.every((file) => selectedIds.includes(file.id))} onCheckedChange={(checked) => setSelectedIds(checked === true ? list.map((file) => file.id) : [])} /></th>}
               <th className="px-4 py-3 font-medium">File name</th>
               <th className="px-4 py-3 font-medium">Type</th>
               <th className="px-4 py-3 font-medium">Size</th>
@@ -497,9 +1137,20 @@ function StudentVaultApp() {
               const Icon = fileIcon(file.kind);
               return (
                 <tr key={file.id} className="transition-colors hover:bg-secondary/35">
-                  {selectable && <td className="px-4 py-3"><Checkbox aria-label={`Select ${file.name}`} checked={selectedIds.includes(file.id)} onCheckedChange={(checked) => toggleSelected(file.id, checked === true)} /></td>}
-                  <td className="px-4 py-3"><div className="flex min-w-0 items-center gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-secondary text-primary"><Icon className="h-4 w-4" /></span><div className="min-w-0"><p className="truncate font-medium text-foreground">{file.name}</p><p className="mt-0.5 text-xs text-muted-foreground">{file.folder}</p></div></div></td>
-                  <td className="px-4 py-3"><FileKindBadge kind={file.kind} /></td>
+                  <td className="px-4 py-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-secondary text-primary">
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-foreground">{file.name}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{file.folder}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <FileKindBadge kind={file.kind} />
+                  </td>
                   <td className="px-4 py-3 text-muted-foreground">{file.size}</td>
                   <td className="px-4 py-3 text-muted-foreground">{file.modified}</td>
                   <td className="px-4 py-3">{renderFileActions(file)}</td>
@@ -513,26 +1164,68 @@ function StudentVaultApp() {
   }
 
   function renderFileGrid(list: VaultFile[]) {
-    if (!list.length) return <EmptyState icon={FolderOpen} title="No files found" description="Try another search or choose a different file type." />;
+    if (!list.length)
+      return (
+        <EmptyState
+          icon={FolderOpen}
+          title="No files found."
+          description="Try another search or choose a different file type."
+        />
+      );
     return (
-      <div className={`grid gap-3 ${settings.compactCards ? "grid-cols-1 sm:grid-cols-3 xl:grid-cols-4" : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"}`}>
+      <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
         {list.map((file) => {
           const Icon = fileIcon(file.kind);
           return (
-            <article key={file.id} className="group min-w-0 rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/45">
+            <article
+              key={file.id}
+              className="group min-w-0 rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/45"
+            >
               <div className="flex items-start justify-between gap-3">
-                <span className="grid h-11 w-11 place-items-center rounded-md bg-secondary text-primary"><Icon className="h-5 w-5" /></span>
-                <Checkbox aria-label={`Select ${file.name}`} checked={selectedIds.includes(file.id)} onCheckedChange={(checked) => toggleSelected(file.id, checked === true)} />
+                <span className="grid h-11 w-11 place-items-center rounded-md bg-secondary text-primary">
+                  <Icon className="h-5 w-5" />
+                </span>
+                <FileKindBadge kind={file.kind} />
               </div>
-              <button type="button" className="mt-4 block w-full min-w-0 text-left" onClick={() => { setPreviewFile(file); setPreviewPage(1); setPreviewZoom(100); }}>
-                <span className="block truncate text-sm font-medium text-foreground group-hover:text-primary">{file.name}</span>
-                <span className="mt-1 block text-xs text-muted-foreground">{file.size} <span aria-hidden="true">·</span> {file.modified}</span>
+              <button
+                type="button"
+                className="mt-4 block w-full min-w-0 text-left"
+                onClick={() => {
+                  setPreviewZoom(100);
+                  openFilePreview(file);
+                }}
+              >
+                <span className="block truncate text-sm font-medium text-foreground group-hover:text-primary">
+                  {file.name}
+                </span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {file.size} <span aria-hidden="true">·</span> {file.modified}
+                </span>
               </button>
               <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
                 <FileKindBadge kind={file.kind} />
                 <div className="flex items-center gap-0.5">
-                  <Button type="button" variant="ghost" size="icon" aria-label={`Preview ${file.name}`} onClick={() => { setPreviewFile(file); setPreviewPage(1); setPreviewZoom(100); }}><Eye /></Button>
-                  <Button type="button" variant="ghost" size="icon" aria-label={`Download ${file.name}`} onClick={() => mockDownload(file)}><Download /></Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Preview ${file.name}`}
+                    onClick={() => {
+                      setPreviewZoom(100);
+                      openFilePreview(file);
+                    }}
+                  >
+                    <Eye />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Download ${file.name}`}
+                    onClick={() => void downloadFile(file)}
+                  >
+                    <Download />
+                  </Button>
                 </div>
               </div>
             </article>
@@ -546,42 +1239,65 @@ function StudentVaultApp() {
     return (
       <>
         <div className="flex h-[72px] items-center gap-3 border-b border-border px-5">
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground"><LockKeyhole className="h-[18px] w-[18px]" /></div>
-          {!sidebarCollapsed && <div className="min-w-0"><p className="text-[15px] font-semibold leading-tight">Student Vault</p><p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Academic workspace</p></div>}
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
+            <LockKeyhole className="h-[18px] w-[18px]" />
+          </div>
+          {!sidebarCollapsed && (
+            <div className="min-w-0">
+              <p className="text-[15px] font-semibold leading-tight">Student Vault</p>
+              <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                Academic workspace
+              </p>
+            </div>
+          )}
         </div>
         <div className="flex flex-1 flex-col px-3 py-5">
-          {!sidebarCollapsed && <p className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Workspace</p>}
+          {!sidebarCollapsed && (
+            <p className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Workspace
+            </p>
+          )}
           <nav className="space-y-1" aria-label="Main navigation">
             {navigation.map((item) => {
               const Icon = item.icon;
               const active = activeView === item.id;
-              return <Button key={item.id} type="button" variant="ghost" size="sm" title={sidebarCollapsed ? item.label : undefined} aria-current={active ? "page" : undefined} className={`relative h-10 w-full justify-start gap-3 px-3 text-muted-foreground hover:text-foreground ${active ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`} onClick={() => navigateTo(item.id)}><Icon className="h-[17px] w-[17px] shrink-0" />{!sidebarCollapsed && <span className="truncate">{item.label}</span>}{active && <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-primary" />}</Button>;
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  title={sidebarCollapsed ? item.label : undefined}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative h-10 w-full justify-start gap-3 px-3 text-muted-foreground hover:text-foreground ${active ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`}
+                  onClick={() => navigateTo(item.id)}
+                >
+                  <Icon className="h-[17px] w-[17px] shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  {active && (
+                    <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-primary" />
+                  )}
+                </Button>
+              );
             })}
           </nav>
-          {!sidebarCollapsed && <p className="px-3 pb-2 pt-8 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Manage</p>}
-          <Button type="button" variant="ghost" size="sm" title={sidebarCollapsed ? "Admin view" : undefined} className={`h-10 w-full justify-start gap-3 px-3 text-muted-foreground hover:text-foreground ${activeView === "admin" ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`} onClick={() => navigateTo("admin")}><ShieldCheck className="h-[17px] w-[17px] shrink-0" />{!sidebarCollapsed && <span>Admin view</span>}</Button>
           <div className="mt-auto pt-6">
-            <Button type="button" variant="ghost" size="sm" title={sidebarCollapsed ? "Help & about" : undefined} className={`h-10 w-full justify-start gap-3 px-3 text-muted-foreground hover:text-foreground ${activeView === "help" ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`} onClick={() => navigateTo("help")}><CircleHelp className="h-[17px] w-[17px] shrink-0" />{!sidebarCollapsed && <span>Help & about</span>}</Button>
-            <div className={`mt-4 rounded-md border border-border bg-background/50 p-3 ${sidebarCollapsed ? "hidden" : ""}`}>
-              <div className="flex items-center justify-between text-xs"><span className="text-muted-foreground">Storage used</span><span className="font-medium">6.2 GB</span></div>
-              <Progress value={62} className="mt-2 h-1.5 bg-secondary [&>div]:bg-primary" />
-              <p className="mt-2 text-[10px] text-muted-foreground">of 10 GB available</p>
-            </div>
-          </div>
-        </div>
-        <div className="border-t border-border p-3">
-          <div className={`flex items-center gap-3 rounded-md px-2 py-2 ${sidebarCollapsed ? "justify-center" : ""}`}>
-            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-border bg-secondary text-xs font-semibold text-foreground">SV</div>
-            {!sidebarCollapsed && <div className="min-w-0 flex-1"><p className="truncate text-xs font-medium">Student workspace</p><p className="mt-0.5 truncate text-[10px] text-muted-foreground">Personal vault</p></div>}
+            {!sidebarCollapsed && (
+              <p className="px-3 text-[10px] text-muted-foreground">
+                CSE learning resources and temporary private sharing
+              </p>
+            )}
           </div>
         </div>
       </>
     );
   }
 
-  const currentSearchResults = globalMatches.length > 0 && globalSearch.trim().length > 0;
+  const currentSearchResults = globalSearch.trim().length > 0;
   const visibleResourceFiles = (resourceFolder.files ?? []).filter((file) => {
-    const matchesQuery = !globalSearch.trim() || `${file.name} ${file.kind}`.toLowerCase().includes(globalSearch.toLowerCase());
+    const matchesQuery =
+      !globalSearch.trim() ||
+      `${file.name} ${file.kind}`.toLowerCase().includes(globalSearch.toLowerCase());
     const matchesType = fileFilter === "All files" || fileGroup(file) === fileFilter;
     return matchesQuery && matchesType;
   });
@@ -589,111 +1305,1245 @@ function StudentVaultApp() {
   return (
     <div className="min-h-screen bg-background font-sans text-foreground">
       <div className="flex min-h-screen">
-        <aside className={`hidden shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200 md:flex ${sidebarCollapsed ? "w-[76px]" : "w-[248px]"}`}>
+        <aside
+          className={`hidden shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200 md:flex ${sidebarCollapsed ? "w-[76px]" : "w-[248px]"}`}
+        >
           {renderSidebar()}
         </aside>
-        {mobileMenuOpen && <div className="fixed inset-0 z-40 bg-background/80 md:hidden" onClick={() => setMobileMenuOpen(false)} />}
-        <aside className={`fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col border-r border-border bg-sidebar transition-transform md:hidden ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}>
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-background/80 md:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        )}
+        <aside
+          className={`fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col border-r border-border bg-sidebar transition-transform md:hidden ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
+        >
           {renderSidebar()}
         </aside>
         <div className="min-w-0 flex-1">
           <header className="sticky top-0 z-30 flex h-[72px] items-center gap-3 border-b border-border bg-background/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8">
-            <Button type="button" variant="ghost" size="icon" aria-label="Open navigation" className="md:hidden" onClick={() => setMobileMenuOpen(true)}><Menu /></Button>
-            <Button type="button" variant="ghost" size="icon" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} className="hidden md:inline-flex" onClick={() => setSidebarCollapsed((value) => !value)}>{sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Open navigation"
+              className="md:hidden"
+              onClick={() => setMobileMenuOpen(true)}
+            >
+              <Menu />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="hidden md:inline-flex"
+              onClick={() => setSidebarCollapsed((value) => !value)}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+            </Button>
             <div className="hidden h-5 w-px bg-border sm:block" />
             <h1 className="min-w-0 truncate text-sm font-semibold sm:text-base">{title}</h1>
             <div className="relative ml-auto hidden w-full max-w-[420px] sm:block">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input aria-label="Search files and resources" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="Search files, folders, resources..." className="h-9 border-border bg-secondary/45 pl-9 pr-9 text-sm shadow-none placeholder:text-muted-foreground" />
-              {globalSearch && <Button type="button" variant="ghost" size="icon" aria-label="Clear search" className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2" onClick={() => setGlobalSearch("")}><X className="h-3.5 w-3.5" /></Button>}
-              {currentSearchResults && <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 overflow-hidden rounded-lg border border-border bg-card shadow-xl"><div className="flex items-center justify-between border-b border-border px-3 py-2"><span className="text-[11px] font-semibold uppercase text-muted-foreground">Quick results</span><span className="text-[11px] text-muted-foreground">{globalMatches.length} shown</span></div>{globalMatches.map((file) => { const Icon = fileIcon(file.kind); return <Button key={file.id} type="button" variant="ghost" className="h-auto w-full justify-start gap-3 rounded-none px-3 py-2.5 text-left" onClick={() => { setPreviewFile(file); setGlobalSearch(""); }}><Icon className="h-4 w-4 shrink-0 text-primary" /><span className="min-w-0 flex-1 truncate text-xs">{file.name}</span><span className="text-[10px] text-muted-foreground">{file.kind}</span></Button>; })}</div>}
+              <Input
+                aria-label="Search files and resources"
+                value={globalSearch}
+                onChange={(event) => setGlobalSearch(event.target.value)}
+                placeholder="Search files, folders, resources..."
+                className="h-9 border-border bg-secondary/45 pl-9 pr-9 text-sm shadow-none placeholder:text-muted-foreground"
+              />
+              {globalSearch && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Clear search"
+                  className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2"
+                  onClick={() => setGlobalSearch("")}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              {currentSearchResults && (
+                <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 overflow-hidden rounded-lg border border-border bg-card shadow-xl">
+                  <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                    <span className="text-[11px] font-semibold uppercase text-muted-foreground">
+                      Quick results
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {globalMatches.length} shown
+                    </span>
+                  </div>
+                  {globalMatches.length === 0 ? (
+                    <p className="px-3 py-4 text-xs text-muted-foreground">
+                      No matching results found.
+                    </p>
+                  ) : (
+                    globalMatches.map((file) => {
+                      const Icon = fileIcon(file.kind);
+                      return (
+                        <Button
+                          key={file.id}
+                          type="button"
+                          variant="ghost"
+                          className="h-auto w-full justify-start gap-3 rounded-none px-3 py-2.5 text-left"
+                          onClick={() => {
+                            setPreviewFile(file);
+                            setGlobalSearch("");
+                          }}
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-primary" />
+                          <span className="min-w-0 flex-1 truncate text-xs">{file.name}</span>
+                          <span className="text-[10px] text-muted-foreground">{file.kind}</span>
+                        </Button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
             <div className="relative flex shrink-0 items-center gap-1">
-              <Button type="button" variant="ghost" size="icon" aria-label="Search files" className="sm:hidden" onClick={() => setMobileSearchOpen((value) => !value)}><Search /></Button>
-              <Button type="button" variant="ghost" size="icon" aria-label="Notifications" onClick={() => setNotificationsOpen((value) => !value)}><Bell /></Button>
-              {notificationsOpen && <div className="absolute right-0 top-12 z-50 w-[290px] rounded-lg border border-border bg-card p-4 shadow-xl"><div className="flex items-center justify-between"><p className="text-sm font-semibold">Notifications</p><span className="rounded bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">3 new</span></div><div className="mt-3 divide-y divide-border">{[{ title: "New resource available", detail: "ADSA notes were added", time: "12 min ago" }, { title: "Folder expires soon", detail: "Lab references · 18h left", time: "1 hour ago" }, { title: "Shared file downloaded", detail: "Study group handouts", time: "Yesterday" }].map((item) => <div key={item.title} className="py-3 first:pt-1 last:pb-0"><p className="text-xs font-medium">{item.title}</p><p className="mt-1 text-[11px] text-muted-foreground">{item.detail}</p><p className="mt-1.5 text-[10px] text-muted-foreground">{item.time}</p></div>)}</div></div>}
-              <Button type="button" variant="ghost" size="icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings /></Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Search files"
+                className="sm:hidden"
+                onClick={() => setMobileSearchOpen((value) => !value)}
+              >
+                <Search />
+              </Button>
             </div>
+            {adminSessionChecked && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="ml-auto h-9 shrink-0 border-[#F47721]/50 px-2 text-xs text-[#F47721] hover:bg-[#F47721]/10 hover:text-[#F47721] sm:ml-0 sm:px-3"
+                onClick={() => {
+                  if (!adminAuthenticated) {
+                    setAdminError("");
+                    setAdminDialogOpen(true);
+                  } else if (activeView === "admin") {
+                    void logoutAdmin();
+                  } else {
+                    void navigateTo("admin");
+                  }
+                }}
+              >
+                {adminAuthenticated && activeView === "admin" ? (
+                  <LogOut className="h-4 w-4" />
+                ) : (
+                  <ShieldCheck className="h-4 w-4" />
+                )}
+                {adminAuthenticated
+                  ? activeView === "admin"
+                    ? "Log out"
+                    : "Admin dashboard"
+                  : "Admin Login"}
+              </Button>
+            )}
           </header>
 
           <main className="mx-auto w-full max-w-[1540px] px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
-            {mobileSearchOpen && <div className="relative mb-5 sm:hidden"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input autoFocus aria-label="Search files and resources" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="Search files and resources..." className="border-border bg-secondary/45 pl-9 pr-9" />{globalSearch && <Button type="button" variant="ghost" size="icon" aria-label="Clear search" className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2" onClick={() => setGlobalSearch("")}><X className="h-3.5 w-3.5" /></Button>}{globalMatches.length > 0 && <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 overflow-hidden rounded-md border border-border bg-card shadow-xl">{globalMatches.map((file) => <Button key={file.id} type="button" variant="ghost" className="h-auto w-full justify-start gap-3 rounded-none px-3 py-2.5 text-left" onClick={() => { setPreviewFile(file); setMobileSearchOpen(false); setGlobalSearch(""); }}><FileText className="h-4 w-4 shrink-0 text-primary" /><span className="truncate text-xs">{file.name}</span></Button>)}</div>}</div>}
-            {activeView === "dashboard" && <DashboardPage files={files} onNavigate={navigateTo} onOpenCategory={(group) => { setFileFilter(group); navigateTo("files"); }} onOpenResources={openResources} onPreview={(file) => setPreviewFile(file)} onDownload={mockDownload} />}
+            {mobileSearchOpen && (
+              <div className="relative mb-5 sm:hidden">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  autoFocus
+                  aria-label="Search files and resources"
+                  value={globalSearch}
+                  onChange={(event) => setGlobalSearch(event.target.value)}
+                  placeholder="Search files and resources..."
+                  className="border-border bg-secondary/45 pl-9 pr-9"
+                />
+                {globalSearch && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Clear search"
+                    className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2"
+                    onClick={() => setGlobalSearch("")}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+                {globalSearch.trim().length > 0 && (
+                  <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 overflow-hidden rounded-md border border-border bg-card shadow-xl">
+                    {globalMatches.length === 0 ? (
+                      <p className="px-3 py-3 text-xs text-muted-foreground">
+                        No matching results found.
+                      </p>
+                    ) : (
+                      globalMatches.map((file) => (
+                        <Button
+                          key={file.id}
+                          type="button"
+                          variant="ghost"
+                          className="h-auto w-full justify-start gap-3 rounded-none px-3 py-2.5 text-left"
+                          onClick={() => {
+                            setPreviewFile(file);
+                            setMobileSearchOpen(false);
+                            setGlobalSearch("");
+                          }}
+                        >
+                          <FileText className="h-4 w-4 shrink-0 text-primary" />
+                          <span className="truncate text-xs">{file.name}</span>
+                        </Button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {["dashboard", "resources", "recent"].includes(activeView) && loadingResources && (
+              <DataStatus icon={LoaderCircle} message="Loading resources..." />
+            )}
+            {["dashboard", "resources", "recent"].includes(activeView) &&
+              !loadingResources &&
+              resourceError && (
+                <ErrorState
+                  message={resourceError}
+                  onRetry={() => setReloadKey((key) => key + 1)}
+                />
+              )}
+            {activeView === "dashboard" && !loadingResources && !resourceError && (
+              <DashboardPage
+                recentFiles={files}
+                pinnedFiles={pinnedFiles}
+                folders={resourceTree.folders ?? []}
+                onNavigate={navigateTo}
+                onOpenResources={openResources}
+                onPreview={openFilePreview}
+                onDownload={(file) => void downloadFile(file)}
+              />
+            )}
 
-            {(activeView === "files" || activeView === "recent" || activeView === "shared") && (
+            {activeView === "recent" && !loadingResources && !resourceError && (
               <section>
                 <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-                  <div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">{activeView === "shared" ? "Shared with you" : activeView === "recent" ? "Your activity" : "Personal storage"}</p><h2 className="mt-2 text-2xl font-semibold">{activeView === "shared" ? "Shared files" : activeView === "recent" ? "Recent files" : "My files"}</h2><p className="mt-1 text-sm text-muted-foreground">Browse, organize, and preview your academic files.</p></div>
+                  <div>
+                    <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+                      Your activity
+                    </p>
+                    <h2 className="mt-2 text-2xl font-semibold">Recent files</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Recently uploaded academic resources.
+                    </p>
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Select value={fileFilter} onValueChange={(value) => setFileFilter(value as FileGroup)}><SelectTrigger className="h-9 w-[142px] border-border bg-card text-xs"><Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" /><SelectValue /></SelectTrigger><SelectContent>{typeFilters.map((filter) => <SelectItem key={filter} value={filter}>{filter}</SelectItem>)}</SelectContent></Select>
-                    <Select value={sortBy} onValueChange={setSortBy}><SelectTrigger className="h-9 w-[138px] border-border bg-card text-xs"><SlidersHorizontal className="mr-2 h-3.5 w-3.5 text-muted-foreground" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="name">Sort by name</SelectItem><SelectItem value="date">Sort by date</SelectItem><SelectItem value="size">Sort by size</SelectItem></SelectContent></Select>
-                    <div className="flex rounded-md border border-border bg-card p-0.5"><Button type="button" variant="ghost" size="icon" aria-label="Grid view" className={`h-8 w-8 ${fileLayout === "grid" ? "bg-secondary text-primary" : "text-muted-foreground"}`} onClick={() => setFileLayout("grid")}><LayoutGrid className="h-4 w-4" /></Button><Button type="button" variant="ghost" size="icon" aria-label="List view" className={`h-8 w-8 ${fileLayout === "list" ? "bg-secondary text-primary" : "text-muted-foreground"}`} onClick={() => setFileLayout("list")}><List className="h-4 w-4" /></Button></div>
-                    {activeView === "files" && <Button type="button" className="h-9" onClick={() => { setActiveView("private"); setPrivateStage("create"); }}><FilePlus2 className="h-4 w-4" /> Add files</Button>}
+                    <Select
+                      value={fileFilter}
+                      onValueChange={(value) => setFileFilter(value as FileGroup)}
+                    >
+                      <SelectTrigger className="h-9 w-[142px] border-border bg-card text-xs">
+                        <Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {typeFilters.map((filter) => (
+                          <SelectItem key={filter} value={filter}>
+                            {filter}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select value={sortBy} onValueChange={setSortBy}>
+                      <SelectTrigger className="h-9 w-[138px] border-border bg-card text-xs">
+                        <SlidersHorizontal className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="name">Sort by name</SelectItem>
+                        <SelectItem value="date">Sort by date</SelectItem>
+                        <SelectItem value="size">Sort by size</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <div className="flex rounded-md border border-border bg-card p-0.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Grid view"
+                        className={`h-8 w-8 ${fileLayout === "grid" ? "bg-secondary text-primary" : "text-muted-foreground"}`}
+                        onClick={() => setFileLayout("grid")}
+                      >
+                        <LayoutGrid className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="List view"
+                        className={`h-8 w-8 ${fileLayout === "list" ? "bg-secondary text-primary" : "text-muted-foreground"}`}
+                        onClick={() => setFileLayout("list")}
+                      >
+                        <List className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </div>
                 </div>
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-y border-border py-3">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground"><Folder className="h-4 w-4" /><span>{activeView === "shared" ? "Shared with me" : "My files"}</span><ChevronRight className="h-3.5 w-3.5" /><span className="text-foreground">{activeFileList.length} files</span></div>
-                  {selectedIds.length > 0 && <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">{selectedIds.length} selected</span><Button type="button" variant="outline" size="sm" onClick={() => notify(`${selectedIds.length} mock files prepared for download.`)}><Download />Download</Button><Button type="button" variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={deleteSelected}><Trash2 />Delete</Button></div>}
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Folder className="h-4 w-4" />
+                    <span>Recent academic uploads</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                    <span className="text-foreground">{activeFileList.length} files</span>
+                  </div>
                 </div>
-                <div className="mt-5">{fileLayout === "grid" ? renderFileGrid(activeFileList) : renderFileTable(activeFileList, true)}</div>
-                <div className="mt-5 flex items-center justify-between text-xs text-muted-foreground"><span>Showing {activeFileList.length} of {activeView === "shared" ? files.filter((file) => file.shared).length : files.length} files</span><span className="flex items-center gap-1"><HardDrive className="h-3.5 w-3.5" />6.2 GB of 10 GB used</span></div>
+                <div className="mt-5">
+                  {activeFileList.length === 0 ? (
+                    <EmptyState
+                      icon={Clock3}
+                      title="No recent files found."
+                      description="New academic uploads will appear here."
+                    />
+                  ) : fileLayout === "grid" ? (
+                    renderFileGrid(activeFileList)
+                  ) : (
+                    renderFileTable(activeFileList)
+                  )}
+                </div>
+                <div className="mt-5 text-xs text-muted-foreground">
+                  Showing {activeFileList.length} recent files
+                </div>
               </section>
             )}
 
-            {activeView === "resources" && (
+            {activeView === "resources" && !loadingResources && !resourceError && (
               <section>
-                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Open learning library</p><h2 className="mt-2 text-2xl font-semibold">Academic resources</h2><p className="mt-1 text-sm text-muted-foreground">Browse notes, lab manuals, and previous question papers.</p></div><div className="flex items-center gap-2"><Select value={fileFilter} onValueChange={(value) => setFileFilter(value as FileGroup)}><SelectTrigger className="h-9 w-[150px] border-border bg-card text-xs"><Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" /><SelectValue /></SelectTrigger><SelectContent>{typeFilters.map((filter) => <SelectItem key={filter} value={filter}>{filter}</SelectItem>)}</SelectContent></Select></div></div>
-                <nav aria-label="Resource breadcrumbs" className="mt-6 flex flex-wrap items-center gap-1.5 border-y border-border py-3 text-xs">{["Academic Resources", ...resourcePath].map((crumb, index) => <span key={`${crumb}-${index}`} className="flex items-center gap-1.5"><Button type="button" variant="ghost" size="sm" className={`h-7 px-2 ${index === resourcePath.length ? "text-foreground" : "text-muted-foreground"}`} onClick={() => setResourcePath(index === 0 ? [] : resourcePath.slice(0, index))}>{crumb}</Button>{index < resourcePath.length && <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}</span>)}</nav>
-                {(resourceFolder.folders?.length ?? 0) > 0 && <div className="mt-6"><div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-semibold">Folders <span className="ml-1 font-normal text-muted-foreground">({resourceFolder.folders?.length})</span></h3><span className="text-xs text-muted-foreground">{resourceFolder.name}</span></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{resourceFolder.folders?.map((folder) => <button key={folder.name} type="button" className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:border-primary/45 hover:bg-secondary/45" onClick={() => setResourcePath((current) => [...current, folder.name])}><span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-secondary text-primary"><Folder className="h-5 w-5" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{folder.name}</span><span className="mt-1 block text-xs text-muted-foreground">{folder.folders?.length ?? 0} folders <span aria-hidden="true">·</span> {folder.files?.length ?? 0} files</span></span><ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" /></button>)}</div></div>}
-                <div className="mt-8"><div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-semibold">Files <span className="ml-1 font-normal text-muted-foreground">({visibleResourceFiles.length})</span></h3><span className="text-xs text-muted-foreground">Public academic library</span></div>{renderFileTable(visibleResourceFiles)}</div>
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                  <div>
+                    <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+                      Open learning library
+                    </p>
+                    <h2 className="mt-2 text-2xl font-semibold">Academic resources</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Browse notes, lab manuals, and previous question papers.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Select
+                      value={fileFilter}
+                      onValueChange={(value) => setFileFilter(value as FileGroup)}
+                    >
+                      <SelectTrigger className="h-9 w-[150px] border-border bg-card text-xs">
+                        <Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {typeFilters.map((filter) => (
+                          <SelectItem key={filter} value={filter}>
+                            {filter}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <nav
+                  aria-label="Resource breadcrumbs"
+                  className="mt-6 flex flex-wrap items-center gap-1.5 border-y border-border py-3 text-xs"
+                >
+                  {["Academic Resources", ...resourcePath].map((crumb, index) => (
+                    <span key={`${crumb}-${index}`} className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={`h-7 px-2 ${index === resourcePath.length ? "text-foreground" : "text-muted-foreground"}`}
+                        onClick={() =>
+                          setResourcePath(index === 0 ? [] : resourcePath.slice(0, index))
+                        }
+                      >
+                        {crumb}
+                      </Button>
+                      {index < resourcePath.length && (
+                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      )}
+                    </span>
+                  ))}
+                </nav>
+                {(resourceFolder.folders?.length ?? 0) > 0 && (
+                  <div className="mt-6">
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold">
+                        Folders{" "}
+                        <span className="ml-1 font-normal text-muted-foreground">
+                          ({resourceFolder.folders?.length})
+                        </span>
+                      </h3>
+                      <span className="text-xs text-muted-foreground">{resourceFolder.name}</span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                      {resourceFolder.folders?.map((folder) => (
+                        <button
+                          key={folder.name}
+                          type="button"
+                          className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:border-primary/45 hover:bg-secondary/45"
+                          onClick={() => setResourcePath((current) => [...current, folder.name])}
+                        >
+                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-secondary text-primary">
+                            <Folder className="h-5 w-5" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">
+                              {folder.name}
+                            </span>
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              {folder.folders?.length ?? 0} folders{" "}
+                              <span aria-hidden="true">·</span> {folder.files?.length ?? 0} files
+                            </span>
+                          </span>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="mt-8">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-semibold">
+                      Files{" "}
+                      <span className="ml-1 font-normal text-muted-foreground">
+                        ({visibleResourceFiles.length})
+                      </span>
+                    </h3>
+                    <span className="text-xs text-muted-foreground">Public academic library</span>
+                  </div>
+                  {visibleResourceFiles.length ? (
+                    renderFileTable(visibleResourceFiles)
+                  ) : (
+                    <EmptyState
+                      icon={FolderOpen}
+                      title={
+                        resourceFiles.length === 0
+                          ? "No academic resources found."
+                          : globalSearch.trim()
+                            ? "No matching results found."
+                            : "No files found."
+                      }
+                      description="Choose a folder to browse its academic files."
+                    />
+                  )}
+                </div>
               </section>
             )}
 
             {activeView === "private" && (
               <section>
-                {privateStage === "hub" && <PrivateHub onCreate={() => setPrivateStage("create")} onAccess={() => setPrivateStage("access")} />}
-                {privateStage === "create" && <div className="mx-auto max-w-[940px]"><BackButton onClick={() => setPrivateStage("hub")} label="Private folder" /><div className="mb-6 mt-5"><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Temporary sharing</p><h2 className="mt-2 text-2xl font-semibold">Create a private folder</h2><p className="mt-1 text-sm text-muted-foreground">Set an access PIN and choose when the folder should expire.</p></div><form onSubmit={handleCreateFolder} className="grid gap-6 lg:grid-cols-[1fr_0.9fr]">
-                  <div className="space-y-5"><FormField label="Folder name"><Input value={folderName} onChange={(event) => setFolderName(event.target.value)} placeholder="e.g. Study group handouts" className="border-border bg-card" /></FormField><FormField label="Description" hint="Optional"><Input value={folderDescription} onChange={(event) => setFolderDescription(event.target.value)} placeholder="What are you sharing?" className="border-border bg-card" /></FormField><div className="grid gap-4 sm:grid-cols-2"><FormField label="Folder PIN / passcode"><div className="relative"><Input value={folderPin} onChange={(event) => setFolderPin(event.target.value)} type={showPin ? "text" : "password"} placeholder="At least 4 characters" className="border-border bg-card pr-10" /><Button type="button" variant="ghost" size="icon" aria-label={showPin ? "Hide PIN" : "Show PIN"} className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2" onClick={() => setShowPin((value) => !value)}><Eye className="h-4 w-4" /></Button></div></FormField><FormField label="Expires after"><Select value={expirySeconds} onValueChange={setExpirySeconds}><SelectTrigger className="border-border bg-card"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="3600">1 hour</SelectItem><SelectItem value="86400">1 day</SelectItem><SelectItem value="604800">7 days</SelectItem><SelectItem value="2592000">30 days</SelectItem></SelectContent></Select></FormField></div>
-                    {formError && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{formError}</p>}
-                    <div className="flex flex-wrap gap-2"><Button type="submit"><FolderPlus className="h-4 w-4" />Create private folder</Button><Button type="button" variant="outline" onClick={() => setPrivateStage("hub")}>Cancel</Button></div>
+                {privateStage === "hub" && (
+                  <PrivateHub
+                    onCreate={() => setPrivateStage("create")}
+                    onAccess={() => {
+                      setAccessError("");
+                      setAccessPasscode("");
+                      setPrivateStage("access");
+                    }}
+                  />
+                )}
+                {privateStage === "create" && (
+                  <div className="mx-auto max-w-[940px]">
+                    <BackButton onClick={() => setPrivateStage("hub")} label="Private folder" />
+                    <div className="mb-6 mt-5">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+                        Temporary sharing
+                      </p>
+                      <h2 className="mt-2 text-2xl font-semibold">Create a private folder</h2>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        A unique passcode will be generated when you create the folder.
+                      </p>
+                    </div>
+                    <form
+                      onSubmit={handleCreateFolder}
+                      className="grid gap-6 lg:grid-cols-[1fr_0.9fr]"
+                    >
+                      <div className="space-y-5">
+                        <FormField label="Folder name">
+                          <Input
+                            value={folderName}
+                            onChange={(event) => setFolderName(event.target.value)}
+                            placeholder="e.g. Study group handouts"
+                            className="border-border bg-card"
+                          />
+                        </FormField>
+                        <FormField label="Description" hint="Optional">
+                          <Input
+                            value={folderDescription}
+                            onChange={(event) => setFolderDescription(event.target.value)}
+                            placeholder="What are you sharing?"
+                            className="border-border bg-card"
+                          />
+                        </FormField>
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <FormField label="Expires after">
+                            <Select value={expirySeconds} onValueChange={setExpirySeconds}>
+                              <SelectTrigger className="border-border bg-card">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="3600">1 hour</SelectItem>
+                                <SelectItem value="86400">1 day</SelectItem>
+                                <SelectItem value="604800">7 days</SelectItem>
+                                <SelectItem value="2592000">30 days</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </FormField>
+                        </div>
+                        {formError && (
+                          <p
+                            role="alert"
+                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                          >
+                            {formError}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="submit" disabled={privateUploading}>
+                            <FolderPlus className="h-4 w-4" />
+                            {privateUploading ? "Creating folder..." : "Create private folder"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setPrivateStage("hub")}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                      <div>
+                        <div
+                          onDragOver={(event) => event.preventDefault()}
+                          onDrop={onDropFiles}
+                          className="rounded-lg border border-dashed border-border bg-card/60 p-5 text-center sm:p-7"
+                        >
+                          <div className="mx-auto grid h-11 w-11 place-items-center rounded-md bg-secondary text-primary">
+                            <Upload className="h-5 w-5" />
+                          </div>
+                          <p className="mt-3 text-sm font-medium">Drop files to add them</p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Files are uploaded when you create the folder.
+                          </p>
+                          <input
+                            ref={createInputRef}
+                            type="file"
+                            multiple
+                            className="hidden"
+                            onChange={onCreateFiles}
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="mt-4"
+                            onClick={() => createInputRef.current?.click()}
+                          >
+                            <Plus className="h-4 w-4" />
+                            Browse files
+                          </Button>
+                        </div>
+                        <div className="mt-4 space-y-2">
+                          {uploads.map((upload) => (
+                            <div
+                              key={upload.id}
+                              className="flex items-center gap-3 rounded-md border border-border bg-card px-3 py-3"
+                            >
+                              <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-secondary text-primary">
+                                <FileText className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-medium">{upload.name}</p>
+                                <p className="mt-1 text-[10px] text-muted-foreground">
+                                  {upload.size} · Ready to upload
+                                </p>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Remove ${upload.name}`}
+                                className="h-8 w-8"
+                                onClick={() => {
+                                  setUploads((current) =>
+                                    current.filter((entry) => entry.id !== upload.id),
+                                  );
+                                  setCreateFiles((current) =>
+                                    current.filter((file) => file !== upload.file),
+                                  );
+                                }}
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          ))}
+                          {uploads.length === 0 && (
+                            <p className="py-3 text-center text-xs text-muted-foreground">
+                              No files selected yet
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </form>
                   </div>
-                  <div><div onDragOver={(event) => event.preventDefault()} onDrop={onDropFiles} className="rounded-lg border border-dashed border-border bg-card/60 p-5 text-center sm:p-7"><div className="mx-auto grid h-11 w-11 place-items-center rounded-md bg-secondary text-primary"><Upload className="h-5 w-5" /></div><p className="mt-3 text-sm font-medium">Drop files to add them</p><p className="mt-1 text-xs text-muted-foreground">Files are only listed in this preview.</p><input ref={createInputRef} type="file" multiple className="hidden" onChange={onCreateFiles} /><Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => createInputRef.current?.click()}><Plus className="h-4 w-4" />Browse files</Button></div><div className="mt-4 space-y-2">{uploads.map((upload) => <div key={upload.id} className="flex items-center gap-3 rounded-md border border-border bg-card px-3 py-3"><span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-secondary text-primary"><FileText className="h-4 w-4" /></span><div className="min-w-0 flex-1"><p className="truncate text-xs font-medium">{upload.name}</p><div className="mt-1 flex items-center gap-2"><span className="text-[10px] text-muted-foreground">{upload.size}</span><Progress value={upload.progress} className="h-1 flex-1 bg-secondary [&>div]:bg-primary" /></div></div><Button type="button" variant="ghost" size="icon" aria-label={`Remove ${upload.name}`} className="h-8 w-8" onClick={() => setUploads((current) => current.filter((entry) => entry.id !== upload.id))}><X className="h-4 w-4" /></Button></div>)}{uploads.length === 0 && <p className="py-3 text-center text-xs text-muted-foreground">No files selected yet</p>}</div></div>
-                </form></div>}
-                {privateStage === "access" && <div className="mx-auto max-w-[510px]"><BackButton onClick={() => setPrivateStage("hub")} label="Private folder" /><div className="mt-6 rounded-lg border border-border bg-card p-5 sm:p-7"><div className="mx-auto grid h-12 w-12 place-items-center rounded-lg bg-primary/10 text-primary"><LockKeyhole className="h-6 w-6" /></div><div className="mt-4 text-center"><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Secure access</p><h2 className="mt-2 text-xl font-semibold">Access a private folder</h2><p className="mt-1 text-sm text-muted-foreground">Enter the folder code and PIN shared with you.</p></div><form onSubmit={accessFolder} className="mt-6 space-y-4"><FormField label="Folder access code"><Input value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder="VAULT-8492" className="border-border bg-background" /></FormField><FormField label="PIN / passcode"><Input value={accessPin} onChange={(event) => setAccessPin(event.target.value)} type="password" placeholder="Enter PIN" className="border-border bg-background" /></FormField>{accessError && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{accessError}</p>}<Button type="submit" className="w-full"><LockKeyhole className="h-4 w-4" />Access folder</Button></form><div className="mt-5 rounded-md border border-border bg-background px-3 py-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">Try the sample folder</p><p className="mt-1">Code <span className="font-mono text-primary">VAULT-8492</span> <span className="mx-1">·</span> PIN <span className="font-mono text-primary">1234</span></p></div></div></div>}
-                {privateStage === "created" && privateFolder && <div className="mx-auto max-w-[820px]"><BackButton onClick={() => setPrivateStage("hub")} label="Private folder" /><div className="mt-5 flex flex-col gap-6 rounded-lg border border-border bg-card p-5 sm:p-8 lg:flex-row"><div className="min-w-0 flex-1"><div className="flex items-center gap-2 text-success"><CheckCircle2 className="h-5 w-5" /><span className="text-sm font-semibold">Your folder is ready</span></div><h2 className="mt-4 break-words text-2xl font-semibold">{privateFolder.name}</h2><p className="mt-2 text-sm text-muted-foreground">{privateFolder.description || "No description added."}</p><div className="mt-6 grid gap-3 sm:grid-cols-2"><div className="rounded-md border border-border bg-background p-3"><p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Folder access code</p><div className="mt-2 flex items-center justify-between gap-2"><p className="font-mono text-lg font-semibold text-primary">{privateFolder.code}</p><Button type="button" variant="ghost" size="icon" aria-label="Copy folder code" onClick={() => copyText(privateFolder.code, "Folder code copied.")}><Copy /></Button></div></div><div className="rounded-md border border-border bg-background p-3"><p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">PIN / passcode</p><div className="mt-2 flex items-center justify-between gap-2"><p className="font-mono text-lg font-semibold">{showPin ? privateFolder.pin : "••••"}</p><Button type="button" variant="ghost" size="icon" aria-label={showPin ? "Hide PIN" : "Show PIN"} onClick={() => setShowPin((value) => !value)}><Eye /></Button></div></div></div><div className="mt-4 rounded-md border border-border bg-background p-3"><p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Quick viewer link</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><p className="min-w-0 flex-1 break-all font-mono text-xs text-muted-foreground">studentvault.app/folder/{privateFolder.code.toLowerCase()}</p><Button type="button" variant="outline" size="sm" onClick={() => copyText(`https://studentvault.app/folder/${privateFolder.code.toLowerCase()}`, "Viewer link copied.")}><Copy />Copy link</Button></div></div><div className="mt-4 flex items-center gap-2 rounded-md bg-secondary/60 px-3 py-2.5 text-xs"><Clock3 className="h-4 w-4 text-warning" /><span>Expires in {privateFolder.expiryLabel}</span><span className="ml-auto text-muted-foreground">{countdown(privateFolder.expiresAt, now)}</span></div><div className="mt-5 flex flex-wrap gap-2"><Button type="button" onClick={() => setPrivateStage("viewer")}><FolderOpen className="h-4 w-4" />Open folder</Button><Button type="button" variant="outline" onClick={() => setQrOpen(true)}><QrCode className="h-4 w-4" />Show QR code</Button><span className="inline-flex items-center gap-1.5 rounded-md border border-success/35 bg-success/10 px-3 py-2 text-xs font-medium text-success"><ShieldCheck className="h-4 w-4" />Owner access</span></div></div><div className="flex shrink-0 flex-col items-center justify-center rounded-lg border border-border bg-background p-4"><QRPattern /><p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><QrCode className="h-3.5 w-3.5" />Share this folder</p></div></div></div>}
-                {privateStage === "viewer" && privateFolder && <div><div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start"><div><BackButton onClick={() => setPrivateStage("hub")} label="Private folder" /><div className="mt-5 flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-md bg-primary/10 text-primary"><FolderLock className="h-5 w-5" /></div><div><h2 className="text-2xl font-semibold">{privateFolder.name}</h2><p className="mt-1 text-sm text-muted-foreground">{privateFolder.description || "Private shared folder"}</p></div></div></div><div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={() => copyText(`https://studentvault.app/folder/${privateFolder.code.toLowerCase()}`, "Viewer link copied.")}><Link2 className="h-4 w-4" />Copy link</Button><Button type="button" variant="outline" onClick={() => setQrOpen(true)}><QrCode className="h-4 w-4" />Show QR</Button>{privateFolder.owner && <Button type="button" variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => { setPrivateFolder(null); setPrivateStage("hub"); notify("Mock folder deleted."); }}><Trash2 className="h-4 w-4" />Delete</Button>}</div></div><div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-border py-3 text-xs text-muted-foreground"><span className="flex items-center gap-1.5"><FileText className="h-4 w-4" />{privateFolder.files.length} files</span><span className="flex items-center gap-1.5"><Clock3 className="h-4 w-4 text-warning" />{countdown(privateFolder.expiresAt, now)}</span><span className="flex items-center gap-1.5"><LockKeyhole className="h-4 w-4" />Code {privateFolder.code}</span>{privateFolder.owner && <span className="rounded border border-success/35 bg-success/10 px-2 py-1 text-success">Owner access</span>}<div className="ml-auto">{privateFolder.owner && <><input ref={viewerInputRef} type="file" multiple className="hidden" onChange={addViewerFiles} /><Button type="button" size="sm" variant="outline" onClick={() => viewerInputRef.current?.click()}><Plus className="h-4 w-4" />Add files</Button></>}</div></div><div className="mt-5">{privateFolder.files.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{privateFolder.files.map((file) => { const Icon = fileIcon(file.kind); return <article key={file.id} className="rounded-lg border border-border bg-card p-4"><div className="flex items-center justify-between"><span className="grid h-10 w-10 place-items-center rounded bg-secondary text-primary"><Icon className="h-5 w-5" /></span><FileKindBadge kind={file.kind} /></div><p className="mt-4 break-words text-sm font-medium">{file.name}</p><p className="mt-1 text-xs text-muted-foreground">{file.size} <span aria-hidden="true">·</span> {file.modified}</p><div className="mt-4 flex gap-2 border-t border-border pt-3"><Button type="button" variant="outline" size="sm" className="flex-1" aria-label={`Preview ${file.name}`} onClick={() => setPreviewFile(file)}><Eye />Preview</Button><Button type="button" variant="ghost" size="sm" className="flex-1" aria-label={`Download ${file.name}`} onClick={() => mockDownload(file)}><Download />Download</Button></div></article>; })}</div> : <EmptyState icon={FolderOpen} title="This folder is empty" description="Add files when you are ready to share them." />}</div></div>}
+                )}
+                {privateStage === "access" && (
+                  <div className="mx-auto max-w-[510px]">
+                    <BackButton onClick={() => setPrivateStage("hub")} label="Private folder" />
+                    <div className="mt-6 rounded-lg border border-border bg-card p-5 sm:p-7">
+                      <div className="mx-auto grid h-12 w-12 place-items-center rounded-lg bg-primary/10 text-primary">
+                        <LockKeyhole className="h-6 w-6" />
+                      </div>
+                      <div className="mt-4 text-center">
+                        <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+                          Secure access
+                        </p>
+                        <h2 className="mt-2 text-xl font-semibold">Access a private folder</h2>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          Enter the access passcode shared by the folder owner.
+                        </p>
+                      </div>
+                      <form onSubmit={accessFolder} className="mt-6 space-y-4">
+                        <FormField label="Folder passcode">
+                          <Input
+                            value={accessPasscode}
+                            onChange={(event) => setAccessPasscode(event.target.value)}
+                            autoComplete="one-time-code"
+                            placeholder="Enter passcode"
+                            className="border-border bg-background"
+                          />
+                        </FormField>
+                        {accessError && (
+                          <p
+                            role="alert"
+                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                          >
+                            {accessError}
+                          </p>
+                        )}
+                        <Button type="submit" className="w-full" disabled={accessLoading}>
+                          {accessLoading ? (
+                            <LoaderCircle className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <LockKeyhole className="h-4 w-4" />
+                          )}
+                          {accessLoading ? "Checking access..." : "Access folder"}
+                        </Button>
+                      </form>
+                    </div>
+                  </div>
+                )}
+                {privateStage === "manage" && (
+                  <div className="mx-auto max-w-[510px]">
+                    <BackButton onClick={() => setPrivateStage("hub")} label="Private folder" />
+                    <div className="mt-6 rounded-lg border border-border bg-card p-5 sm:p-7">
+                      <div className="mx-auto grid h-12 w-12 place-items-center rounded-lg bg-primary/10 text-primary">
+                        <ShieldCheck className="h-6 w-6" />
+                      </div>
+                      <div className="mt-4 text-center">
+                        <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+                          Owner access
+                        </p>
+                        <h2 className="mt-2 text-xl font-semibold">Manage a private folder</h2>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          Enter the private owner-management token. The folder passcode cannot
+                          manage files.
+                        </p>
+                      </div>
+                      <form onSubmit={managePrivateFolder} className="mt-6 space-y-4">
+                        <FormField label="Owner management token">
+                          <Input
+                            required
+                            type="password"
+                            autoComplete="off"
+                            value={ownerAccessToken}
+                            onChange={(event) => setOwnerAccessToken(event.target.value)}
+                            className="border-border bg-background"
+                          />
+                        </FormField>
+                        {ownerAccessError && (
+                          <p
+                            role="alert"
+                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                          >
+                            {ownerAccessError}
+                          </p>
+                        )}
+                        <Button type="submit" className="w-full" disabled={ownerAccessLoading}>
+                          {ownerAccessLoading ? (
+                            <LoaderCircle className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <LockKeyhole className="h-4 w-4" />
+                          )}
+                          {ownerAccessLoading ? "Verifying owner..." : "Manage folder"}
+                        </Button>
+                      </form>
+                    </div>
+                  </div>
+                )}
+                {privateStage === "created" && privateFolder && (
+                  <div className="mx-auto max-w-[820px]">
+                    <BackButton onClick={() => setPrivateStage("hub")} label="Private folder" />
+                    <div className="mt-5 flex flex-col gap-6 rounded-lg border border-border bg-card p-5 sm:p-8 lg:flex-row">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-success">
+                          <CheckCircle2 className="h-5 w-5" />
+                          <span className="text-sm font-semibold">Your folder is ready</span>
+                        </div>
+                        <h2 className="mt-4 break-words text-2xl font-semibold">
+                          {privateFolder.name}
+                        </h2>
+                        <p className="mt-2 text-sm text-muted-foreground">
+                          {privateFolder.description || "No description added."}
+                        </p>
+                        <div className="mt-6 rounded-md border border-[#F47721]/30 bg-[#F47721]/5 p-3">
+                          <p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                            Folder access passcode
+                          </p>
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <p className="break-all font-mono text-lg font-semibold tracking-wider text-[#F47721]">
+                              {privateFolder.passcode}
+                            </p>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label="Copy folder passcode"
+                              onClick={() =>
+                                privateFolder.passcode &&
+                                copyText(privateFolder.passcode, "Folder passcode copied.")
+                              }
+                            >
+                              <Copy />
+                            </Button>
+                          </div>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Share this passcode separately from the folder link.
+                          </p>
+                        </div>
+                        {privateFolder.ownerToken && (
+                          <div className="mt-3 rounded-md border border-border bg-background p-3">
+                            <p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                              Owner management token — keep private
+                            </p>
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                              <p className="min-w-0 flex-1 break-all font-mono text-xs">
+                                {privateFolder.ownerToken}
+                              </p>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Copy owner management token"
+                                onClick={() =>
+                                  privateFolder.ownerToken &&
+                                  copyText(
+                                    privateFolder.ownerToken,
+                                    "Owner management token copied.",
+                                  )
+                                }
+                              >
+                                <Copy />
+                              </Button>
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+                              <a
+                                href={privateOwnerLink}
+                                className="break-all text-xs text-[#F47721] underline underline-offset-2"
+                              >
+                                Open owner management link
+                              </a>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  copyText(privateOwnerLink, "Owner management link copied.")
+                                }
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                                Copy owner link
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="mt-4 rounded-md border border-border bg-background p-3">
+                          <p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                            Quick viewer link
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                            <p className="min-w-0 flex-1 break-all font-mono text-xs text-muted-foreground">
+                              {privateViewerLink}
+                            </p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => copyText(privateViewerLink, "Viewer link copied.")}
+                            >
+                              <Copy />
+                              Copy link
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="mt-4 flex items-center gap-2 rounded-md bg-secondary/60 px-3 py-2.5 text-xs">
+                          <Clock3 className="h-4 w-4 text-warning" />
+                          <span>Expires in {privateFolder.expiryLabel}</span>
+                          <span className="ml-auto text-muted-foreground">
+                            {countdown(privateFolder.expiresAt, now)}
+                          </span>
+                        </div>
+                        <div className="mt-5 flex flex-wrap gap-2">
+                          <Button type="button" onClick={() => setPrivateStage("viewer")}>
+                            <FolderOpen className="h-4 w-4" />
+                            Open folder
+                          </Button>
+                          <Button type="button" variant="outline" onClick={() => setQrOpen(true)}>
+                            <QrCode className="h-4 w-4" />
+                            Show QR code
+                          </Button>
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-success/35 bg-success/10 px-3 py-2 text-xs font-medium text-success">
+                            <ShieldCheck className="h-4 w-4" />
+                            Owner access
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-center justify-center rounded-lg border border-border bg-background p-4">
+                        {privateFolder.qrImageData && (
+                          <img
+                            src={privateFolder.qrImageData}
+                            alt="QR code for the private viewer link"
+                            className="h-48 w-48"
+                          />
+                        )}
+                        <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <QrCode className="h-3.5 w-3.5" />
+                          Share this folder
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {privateStage === "viewer" && privateFolder && (
+                  <div>
+                    <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                      <div>
+                        <BackButton onClick={() => setPrivateStage("hub")} label="Private folder" />
+                        <div className="mt-5 flex items-center gap-3">
+                          <div className="grid h-11 w-11 place-items-center rounded-md bg-primary/10 text-primary">
+                            <FolderLock className="h-5 w-5" />
+                          </div>
+                          <div>
+                            <h2 className="text-2xl font-semibold">{privateFolder.name}</h2>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                              {privateFolder.description || "Private shared folder"}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {privateFolder.viewerLink && privateFolder.shareEnabled && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => copyText(privateViewerLink, "Viewer link copied.")}
+                          >
+                            <Link2 className="h-4 w-4" />
+                            Copy link
+                          </Button>
+                        )}
+                        {privateFolder.qrImageData && privateFolder.shareEnabled && (
+                          <Button type="button" variant="outline" onClick={() => setQrOpen(true)}>
+                            <QrCode className="h-4 w-4" />
+                            Show QR
+                          </Button>
+                        )}
+                        {privateFolder.owner && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => void togglePrivateSharing()}
+                          >
+                            {privateFolder.shareEnabled ? "Disable sharing" : "Enable sharing"}
+                          </Button>
+                        )}
+                        {privateFolder.owner && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="border-destructive/40 text-destructive hover:bg-destructive/10"
+                            onClick={() => void deleteOwnerFolder()}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Delete folder
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-border py-3 text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1.5">
+                        <FileText className="h-4 w-4" />
+                        {privateFolder.files.length} files
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <Clock3 className="h-4 w-4 text-warning" />
+                        {countdown(privateFolder.expiresAt, now)}
+                      </span>
+                      {privateFolder.owner && (
+                        <span className="rounded border border-success/35 bg-success/10 px-2 py-1 text-success">
+                          Owner access
+                        </span>
+                      )}
+                      <div className="ml-auto">
+                        {privateFolder.owner && (
+                          <>
+                            <input
+                              ref={viewerInputRef}
+                              type="file"
+                              multiple
+                              className="hidden"
+                              onChange={addViewerFiles}
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => viewerInputRef.current?.click()}
+                            >
+                              <Plus className="h-4 w-4" />
+                              Add files
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-5">
+                      {privateFolder.files.length ? (
+                        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                          {privateFolder.files.map((file) => {
+                            const Icon = fileIcon(file.kind);
+                            return (
+                              <article
+                                key={file.id}
+                                className="rounded-lg border border-border bg-card p-4"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="grid h-10 w-10 place-items-center rounded bg-secondary text-primary">
+                                    <Icon className="h-5 w-5" />
+                                  </span>
+                                  <FileKindBadge kind={file.kind} />
+                                </div>
+                                <p className="mt-4 break-words text-sm font-medium">{file.name}</p>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {file.size} <span aria-hidden="true">·</span> {file.modified}
+                                </p>
+                                <div className="mt-4 flex gap-2 border-t border-border pt-3">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="flex-1"
+                                    aria-label={`Preview ${file.name}`}
+                                    onClick={() => setPreviewFile(file)}
+                                  >
+                                    <Eye />
+                                    Preview
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="flex-1"
+                                    aria-label={`Download ${file.name}`}
+                                    onClick={() => void downloadFile(file)}
+                                  >
+                                    <Download />
+                                    Download
+                                  </Button>
+                                  {privateFolder.owner && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon"
+                                      aria-label={`Delete ${file.name}`}
+                                      onClick={() => void deleteOwnerFile(file)}
+                                    >
+                                      <Trash2 />
+                                    </Button>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <EmptyState
+                          icon={FolderOpen}
+                          title="This folder is empty"
+                          description="Add files when you are ready to share them."
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
-            {activeView === "admin" && <AdminPage adminSubjects={adminSubjects} adminUploads={adminUploads} publicUploadLabel={publicUploadLabel} uploadInputRef={adminInputRef} onAddSubject={() => setSubjectDialogOpen(true)} onUpload={(event) => addPublicResource(event)} onPreview={(file) => setPreviewFile(file)} onDownload={mockDownload} />}
-            {activeView === "help" && <HelpPage onOpenSettings={() => setSettingsOpen(true)} />}
+            {activeView === "admin" && !adminAuthenticated && (
+              <ErrorState
+                message="An authenticated admin session is required to manage resources."
+                onRetry={() => {
+                  setAdminError("");
+                  setAdminDialogOpen(true);
+                }}
+              />
+            )}
+            {activeView === "admin" && adminAuthenticated && (
+              <AdminPage
+                overview={adminOverview}
+                tree={resourceTree}
+                loading={adminLoading}
+                error={adminError}
+                onAddFolder={() => setSubjectDialogOpen(true)}
+                onUpload={uploadAcademicFiles}
+                onRenameFolder={(folder) => void renameResourceFolder(folder)}
+                onDeleteFolder={(folder) => void deleteResourceFolder(folder)}
+                onDeleteFile={(file) => void deleteResourceFile(file)}
+                onReplaceFile={(fileId, event) => void replaceResourceFile(fileId, event)}
+                onTogglePin={(file) => void toggleResourcePin(file)}
+                onRetry={() => void loadAdminAnalytics()}
+                onSessionExpired={() => {
+                  setAdminAuthenticated(false);
+                  setAdminError("Your admin session has expired. Please sign in again.");
+                  setAdminDialogOpen(true);
+                }}
+              />
+            )}
           </main>
-          <footer className="mx-auto flex max-w-[1540px] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-10"><span>Student Vault <span aria-hidden="true">·</span> Your academic files, one vault.</span><span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-success" />Local preview mode</span></footer>
+          <footer className="mx-auto flex max-w-[1540px] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-10">
+            <button
+              type="button"
+              onClick={handleCopyrightClick}
+              className="cursor-default text-left"
+            >
+              Student Vault <span aria-hidden="true">·</span> Your academic files, one vault.
+            </button>
+            <span>MongoDB-backed academic workspace</span>
+          </footer>
         </div>
       </div>
 
-      <Dialog open={Boolean(previewFile)} onOpenChange={(open) => { if (!open) setPreviewFile(null); }}>
-        {previewFile && <DialogContent className="max-h-[92vh] w-[min(96vw,1000px)] max-w-none overflow-hidden border-border bg-card p-0 text-foreground">
-          <DialogHeader className="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4 pr-12 text-left"><div className="min-w-0"><DialogTitle className="truncate text-sm font-semibold">{previewFile.name}</DialogTitle><DialogDescription className="mt-1 text-xs">{previewFile.kind} <span aria-hidden="true">·</span> {previewFile.size} <span aria-hidden="true">·</span> {previewFile.modified}</DialogDescription></div><div className="flex shrink-0 items-center gap-1"><Button type="button" variant="outline" size="sm" onClick={() => mockDownload(previewFile)}><Download className="h-4 w-4" /><span className="hidden sm:inline">Download</span></Button></div></DialogHeader>
-          <div className="flex min-h-0 flex-col"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2"><div className="flex items-center gap-1 text-xs text-muted-foreground"><Button type="button" variant="ghost" size="icon" aria-label="Previous page" className="h-8 w-8" onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft /></Button><span className="min-w-[74px] text-center">Page {previewPage} of 8</span><Button type="button" variant="ghost" size="icon" aria-label="Next page" className="h-8 w-8" onClick={() => setPreviewPage((page) => Math.min(8, page + 1))}><ChevronRight /></Button></div><div className="flex items-center gap-1"><Button type="button" variant="ghost" size="icon" aria-label="Zoom out" className="h-8 w-8" onClick={() => setPreviewZoom((zoom) => Math.max(65, zoom - 10))}><span className="text-lg leading-none">−</span></Button><span className="w-12 text-center text-xs text-muted-foreground">{previewZoom}%</span><Button type="button" variant="ghost" size="icon" aria-label="Zoom in" className="h-8 w-8" onClick={() => setPreviewZoom((zoom) => Math.min(130, zoom + 10))}><span className="text-lg leading-none">+</span></Button></div></div><div className="max-h-[67vh] min-h-[420px] overflow-auto bg-secondary/50 p-5 sm:p-8"><div className="mx-auto transition-[width]" style={{ width: `${previewZoom}%`, maxWidth: "720px" }}><PreviewSurface file={previewFile} page={previewPage} /></div></div></div>
-        </DialogContent>}
+      <Dialog
+        open={Boolean(previewFile)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewFile(null);
+        }}
+      >
+        {previewFile && (
+          <DialogContent className="max-h-[92vh] w-[min(96vw,1000px)] max-w-none overflow-hidden border-border bg-card p-0 text-foreground">
+            <DialogHeader className="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4 pr-12 text-left">
+              <div className="min-w-0">
+                <DialogTitle className="truncate text-sm font-semibold">
+                  {previewFile.name}
+                </DialogTitle>
+                <DialogDescription className="mt-1 text-xs">
+                  {previewFile.kind} <span aria-hidden="true">·</span> {previewFile.size}{" "}
+                  <span aria-hidden="true">·</span> {previewFile.modified}
+                </DialogDescription>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void downloadFile(previewFile)}
+                >
+                  <Download className="h-4 w-4" />
+                  <span className="hidden sm:inline">Download</span>
+                </Button>
+              </div>
+            </DialogHeader>
+            <div className="flex min-h-0 flex-col">
+              <div className="flex items-center justify-end gap-1 border-b border-border px-4 py-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Zoom out"
+                  className="h-8 w-8"
+                  onClick={() => setPreviewZoom((zoom) => Math.max(65, zoom - 10))}
+                >
+                  <span className="text-lg leading-none">−</span>
+                </Button>
+                <span className="w-12 text-center text-xs text-muted-foreground">
+                  {previewZoom}%
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Zoom in"
+                  className="h-8 w-8"
+                  onClick={() => setPreviewZoom((zoom) => Math.min(130, zoom + 10))}
+                >
+                  <span className="text-lg leading-none">+</span>
+                </Button>
+              </div>
+              <div className="max-h-[67vh] min-h-[420px] overflow-auto bg-secondary/50 p-5 sm:p-8">
+                {previewLoading ? (
+                  <DataStatus icon={LoaderCircle} message="Loading preview..." />
+                ) : previewError ? (
+                  <ErrorState
+                    message={previewError}
+                    onRetry={() => setPreviewFile({ ...previewFile })}
+                  />
+                ) : (
+                  previewUrl && (
+                    <div
+                      className="mx-auto transition-[width]"
+                      style={{ width: `${previewZoom}%`, maxWidth: "720px" }}
+                    >
+                      <PreviewSurface file={previewFile} url={previewUrl} />
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          </DialogContent>
+        )}
       </Dialog>
 
-      <Dialog open={qrOpen} onOpenChange={setQrOpen}><DialogContent className="max-w-sm border-border bg-card text-foreground"><DialogHeader><DialogTitle>Folder QR code</DialogTitle><DialogDescription>Scan to open the mock viewer link.</DialogDescription></DialogHeader><div className="flex flex-col items-center rounded-md border border-border bg-background p-5"><QRPattern /><p className="mt-4 text-xs text-muted-foreground">{privateFolder?.code ?? "VAULT-8492"}</p></div><Button type="button" variant="outline" onClick={() => copyText(`https://studentvault.app/folder/${(privateFolder?.code ?? "VAULT-8492").toLowerCase()}`, "Viewer link copied.")}><Copy className="h-4 w-4" />Copy viewer link</Button></DialogContent></Dialog>
+      <Dialog open={qrOpen} onOpenChange={setQrOpen}>
+        <DialogContent className="max-w-sm border-border bg-card text-foreground">
+          <DialogHeader>
+            <DialogTitle>Folder QR code</DialogTitle>
+            <DialogDescription>Scan to open the private viewer link.</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col items-center rounded-md border border-border bg-background p-5">
+            {privateFolder?.qrImageData && (
+              <img
+                src={privateFolder.qrImageData}
+                alt="QR code for the private viewer link"
+                className="h-48 w-48"
+              />
+            )}
+          </div>
+          {privateFolder?.viewerLink && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => copyText(privateFolder.viewerLink!, "Viewer link copied.")}
+            >
+              <Copy className="h-4 w-4" />
+              Copy viewer link
+            </Button>
+          )}
+        </DialogContent>
+      </Dialog>
 
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}><DialogContent className="max-w-md border-border bg-card text-foreground"><DialogHeader><DialogTitle>Workspace settings</DialogTitle><DialogDescription>Preferences for this local preview.</DialogDescription></DialogHeader><div className="divide-y divide-border rounded-md border border-border">{[{ id: "compactCards" as const, label: "Compact file cards", detail: "Show more files in each row" }, { id: "showExtensions" as const, label: "Show file extensions", detail: "Keep the full file name visible" }].map((setting) => <div key={setting.id} className="flex items-center justify-between gap-4 px-3 py-3"><div><p className="text-sm font-medium">{setting.label}</p><p className="mt-1 text-xs text-muted-foreground">{setting.detail}</p></div><Button type="button" variant={settings[setting.id] ? "default" : "outline"} size="sm" aria-pressed={settings[setting.id]} onClick={() => setSettings((current) => ({ ...current, [setting.id]: !current[setting.id] }))}>{settings[setting.id] ? "On" : "Off"}</Button></div>)}</div><p className="text-xs text-muted-foreground">Changes stay in this browser session.</p></DialogContent></Dialog>
+      <Dialog open={subjectDialogOpen} onOpenChange={setSubjectDialogOpen}>
+        <DialogContent className="max-w-md border-border bg-card text-foreground">
+          <DialogHeader>
+            <DialogTitle>Add a subject folder</DialogTitle>
+            <DialogDescription>Create a folder in the CSE resource library.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitSubject} className="space-y-4">
+            <Input
+              autoFocus
+              value={newSubject}
+              onChange={(event) => setNewSubject(event.target.value)}
+              placeholder="e.g. Computer Architecture"
+              className="border-border bg-background"
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setSubjectDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit">
+                <FolderPlus className="h-4 w-4" />
+                Add folder
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-      <Dialog open={subjectDialogOpen} onOpenChange={setSubjectDialogOpen}><DialogContent className="max-w-md border-border bg-card text-foreground"><DialogHeader><DialogTitle>Add a subject folder</DialogTitle><DialogDescription>Add a subject name to the local admin preview.</DialogDescription></DialogHeader><form onSubmit={submitSubject} className="space-y-4"><Input autoFocus value={newSubject} onChange={(event) => setNewSubject(event.target.value)} placeholder="e.g. Computer Architecture" className="border-border bg-background" /><div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setSubjectDialogOpen(false)}>Cancel</Button><Button type="submit"><FolderPlus className="h-4 w-4" />Add folder</Button></div></form></DialogContent></Dialog>
+      <Dialog open={adminDialogOpen} onOpenChange={setAdminDialogOpen}>
+        <DialogContent className="max-w-sm border-border bg-card text-foreground">
+          <DialogHeader>
+            <DialogTitle>Admin login</DialogTitle>
+            <DialogDescription>
+              Sign in with the configured administrator account.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitAdminLogin} className="space-y-4">
+            <FormField label="Username">
+              <Input
+                autoFocus
+                value={adminUsername}
+                onChange={(event) => setAdminUsername(event.target.value)}
+                autoComplete="username"
+                disabled={adminLoginLoading}
+              />
+            </FormField>
+            <FormField label="Password">
+              <Input
+                value={adminPassword}
+                onChange={(event) => setAdminPassword(event.target.value)}
+                type="password"
+                autoComplete="current-password"
+                disabled={adminLoginLoading}
+              />
+            </FormField>
+            {adminError && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {adminError}
+              </p>
+            )}
+            <Button type="submit" className="w-full" disabled={adminLoginLoading}>
+              {adminLoginLoading ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-4 w-4" />
+              )}
+              {adminLoginLoading ? "Signing in..." : "Sign in"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-      {toast && <div role="status" className="fixed bottom-5 left-1/2 z-[100] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-md border border-border bg-card px-4 py-3 text-sm shadow-xl"><CheckCircle2 className="h-4 w-4 shrink-0 text-success" /><span className="truncate">{toast}</span></div>}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-[100] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-md border border-border bg-card px-4 py-3 text-sm shadow-xl"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+          <span className="truncate">{toast}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-function DashboardPage({ files, onNavigate, onOpenCategory, onOpenResources, onPreview, onDownload }: {
-  files: VaultFile[];
+function DashboardPage({
+  recentFiles,
+  pinnedFiles,
+  folders,
+  onNavigate,
+  onOpenResources,
+  onPreview,
+  onDownload,
+}: {
+  recentFiles: VaultFile[];
+  pinnedFiles: VaultFile[];
+  folders: ResourceFolder[];
   onNavigate: (view: ViewKey) => void;
-  onOpenCategory: (group: FileGroup) => void;
   onOpenResources: (path: string[]) => void;
   onPreview: (file: VaultFile) => void;
   onDownload: (file: VaultFile) => void;
@@ -701,87 +2551,955 @@ function DashboardPage({ files, onNavigate, onOpenCategory, onOpenResources, onP
   return (
     <div className="space-y-9">
       <section className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
-        <div><p className="text-xs font-medium uppercase tracking-[0.14em] text-primary">Your workspace</p><h2 className="mt-2 text-3xl font-semibold">Welcome to Student Vault</h2><p className="mt-2 text-sm text-muted-foreground">Your academic files, organized in one place.</p></div>
-        <Button type="button" variant="outline" className="h-11 self-start border-primary/50 px-4 text-primary hover:bg-primary/10 hover:text-primary lg:self-auto" onClick={() => onNavigate("private")}><FolderLock className="h-4 w-4" />Private folder<ArrowRight className="ml-1 h-4 w-4" /></Button>
+        <div>
+          <p className="text-xs font-medium uppercase tracking-[0.14em] text-primary">
+            Your workspace
+          </p>
+          <h2 className="mt-2 text-3xl font-semibold">Welcome to Student Vault</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your academic files, organized in one place.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11 self-start border-primary/50 px-4 text-primary hover:bg-primary/10 hover:text-primary lg:self-auto"
+          onClick={() => onNavigate("private")}
+        >
+          <FolderLock className="h-4 w-4" />
+          Private folder
+          <ArrowRight className="ml-1 h-4 w-4" />
+        </Button>
       </section>
 
-      <section aria-label="File categories" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {categoryConfig.map((category) => {
-          const Icon = category.icon;
-          const count = category.group === "Documents" ? files.filter((file) => fileGroup(file) === "Documents").length : category.group === "PDF" ? files.filter((file) => file.kind === "PDF").length : category.group === "Images" ? files.filter((file) => fileGroup(file) === "Images").length : files.filter((file) => fileGroup(file) === "Archives" || fileGroup(file) === "Code").length;
-          return <button key={category.label} type="button" className="group rounded-lg border border-border bg-card p-4 text-left transition-colors hover:border-primary/45" onClick={() => onOpenCategory(category.group)}><div className="flex items-start justify-between"><span className="grid h-10 w-10 place-items-center rounded-md bg-secondary text-primary"><Icon className="h-5 w-5" /></span><span className="mt-1 text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground">{count} files</span></div><div className="mt-5 flex items-end justify-between gap-2"><div><p className="text-sm font-semibold">{category.label}</p><p className="mt-1 text-xs text-muted-foreground">{category.note}</p></div><span className="text-xs font-medium text-primary transition-transform group-hover:translate-x-0.5">Open <ArrowRight className="ml-1 inline h-3.5 w-3.5" /></span></div><div className="mt-4 h-1 rounded-full bg-secondary"><div className="h-full rounded-full bg-primary/75" style={{ width: `${Math.min(92, 24 + count * 12)}%` }} /></div></button>;
-        })}
+      <section aria-labelledby="lab-external-viva-title" className="space-y-3">
+        <div>
+          <h2 id="lab-external-viva-title" className="text-lg font-semibold">
+            Lab External Viva Questions
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Prepare for your lab external examinations with subject-wise viva questions and answers.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {VIVA_SUBJECTS.map((subject) => (
+            <Link
+              key={subject.slug}
+              to="/viva/$subject"
+              params={{ subject: subject.slug }}
+              className="flex h-[58px] items-center gap-3 rounded-md border border-border bg-card px-3 transition-colors hover:border-[#F47721]/60 hover:bg-[#F47721]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F47721]"
+            >
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm border border-[#F47721]/25 bg-[#F47721]/10 text-[#F47721]">
+                <Code2 className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1 text-sm font-medium">{subject.name}</span>
+              <span className="text-xs text-[#F47721]">View Questions</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="pinned-resources-title" className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Pin className="h-4 w-4 text-[#F47721]" />
+          <h2 id="pinned-resources-title" className="text-lg font-semibold">
+            Pinned Resources
+          </h2>
+        </div>
+        {pinnedFiles.length ? (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {pinnedFiles.map((file) => {
+              const Icon = fileIcon(file.kind);
+              return (
+                <button
+                  key={file.id}
+                  type="button"
+                  className="flex min-w-0 items-center gap-3 rounded-md border border-border bg-card px-3 py-3 text-left transition-colors hover:border-[#F47721]/60 hover:bg-[#F47721]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F47721]"
+                  onClick={() => onPreview(file)}
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-[#F47721]/10 text-[#F47721]">
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{file.name}</span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {file.kind} <span aria-hidden="true">·</span> {file.size}
+                    </span>
+                  </span>
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-[#F47721]" />
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="rounded-md border border-dashed border-border px-4 py-4 text-sm text-muted-foreground">
+            No pinned resources yet.
+          </p>
+        )}
       </section>
 
       <section>
-        <div className="mb-4 flex items-end justify-between gap-3"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Open library</p><h3 className="mt-1 text-lg font-semibold">Academic resources</h3></div><Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onNavigate("resources")}>Browse all<ArrowRight className="h-4 w-4" /></Button></div>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{resourceShortcuts.map((resource, index) => <Button key={resource.label} type="button" variant="outline" className="h-auto min-h-[54px] justify-start gap-3 border-border bg-card px-3 py-3 text-left hover:border-primary/40 hover:bg-secondary/55" onClick={() => onOpenResources(resource.path)}><span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-secondary text-primary">{index === 7 ? <BookMarked className="h-4 w-4" /> : index === 1 || index === 4 || index === 5 || index === 6 ? <Code2 className="h-4 w-4" /> : <BookOpen className="h-4 w-4" />}</span><span className="min-w-0 flex-1 truncate text-xs font-medium">{resource.label}</span><ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" /></Button>)}</div>
+        <div className="mb-4 flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+              Open library
+            </p>
+            <h3 className="mt-1 text-lg font-semibold">CSE resources</h3>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => onNavigate("resources")}
+          >
+            Browse all
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </div>
+        {folders.length ? (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {folders.map((folder) => (
+              <Button
+                key={folder.id || folder.name}
+                type="button"
+                variant="outline"
+                className="h-auto min-h-[54px] justify-start gap-3 border-border bg-card px-3 py-3 text-left hover:border-primary/40 hover:bg-secondary/55"
+                onClick={() => onOpenResources([folder.name])}
+              >
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-secondary text-primary">
+                  <BookOpen className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">{folder.name}</span>
+                <span className="shrink-0 text-[10px] text-muted-foreground">
+                  {folder.folders?.length ?? 0} folders
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+              </Button>
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            icon={BookOpen}
+            title="No academic resources found."
+            description="Resources will appear here after they are added to the CSE library."
+          />
+        )}
       </section>
 
       <section>
-        <div className="mb-4 flex items-end justify-between gap-3"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Recently updated</p><h3 className="mt-1 text-lg font-semibold">Recent uploads</h3></div><Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onNavigate("recent")}>View all<ArrowRight className="h-4 w-4" /></Button></div>
-        <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full min-w-[680px] text-left text-sm"><thead className="bg-secondary/55 text-xs uppercase text-muted-foreground"><tr><th className="px-4 py-3 font-medium">File name</th><th className="px-4 py-3 font-medium">File type</th><th className="px-4 py-3 font-medium">Size</th><th className="px-4 py-3 font-medium">Uploaded</th><th className="px-4 py-3 text-right font-medium">Actions</th></tr></thead><tbody className="divide-y divide-border">{files.slice(0, 5).map((file) => { const Icon = fileIcon(file.kind); return <tr key={file.id} className="hover:bg-secondary/35"><td className="px-4 py-3"><div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-md bg-secondary text-primary"><Icon className="h-4 w-4" /></span><span className="max-w-[280px] truncate text-sm font-medium">{file.name}</span></div></td><td className="px-4 py-3"><FileKindBadge kind={file.kind} /></td><td className="px-4 py-3 text-muted-foreground">{file.size}</td><td className="px-4 py-3 text-muted-foreground">{file.uploaded}</td><td className="px-4 py-3"><div className="flex justify-end gap-1"><Button type="button" variant="ghost" size="icon" aria-label={`Preview ${file.name}`} onClick={() => onPreview(file)}><Eye /></Button><Button type="button" variant="ghost" size="icon" aria-label={`Download ${file.name}`} onClick={() => onDownload(file)}><Download /></Button><Button type="button" variant="ghost" size="icon" aria-label={`More options for ${file.name}`} onClick={() => onDownload(file)}><MoreHorizontal /></Button></div></td></tr>; })}</tbody></table></div>
-      </section>
-
-      <section>
-        <div className="mb-4 flex items-end justify-between gap-3"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Picked for your courses</p><h3 className="mt-1 text-lg font-semibold">Suggested resources</h3></div><Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onNavigate("resources")}>Explore library<ArrowRight className="h-4 w-4" /></Button></div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[
-          { title: "Relational Database Systems", meta: "Course syllabus · PDF", mark: "DB" },
-          { title: "Python Programming Lab", meta: "Lab manual · PDF", mark: "PY" },
-          { title: "Data Structures & Algorithms", meta: "Lecture notes · PDF", mark: "DS" },
-        ].map((item, index) => <article key={item.title} className="flex min-w-0 items-center gap-4 rounded-lg border border-border bg-card p-3"><div className="grid h-[82px] w-[66px] shrink-0 place-items-center rounded border border-border bg-background p-2"><div className="w-full"><div className="mb-2 flex h-6 items-center justify-center rounded-sm bg-primary/10 text-[9px] font-bold text-primary">{item.mark}</div><span className="mb-1 block h-1 rounded bg-muted-foreground/30" /><span className="mb-1 block h-1 w-4/5 rounded bg-muted-foreground/20" /><span className="mb-1 block h-1 w-3/5 rounded bg-muted-foreground/20" /><span className="block h-1 w-2/3 rounded bg-muted-foreground/20" /></div></div><div className="min-w-0 flex-1"><p className="line-clamp-2 text-sm font-medium">{item.title}</p><p className="mt-1.5 text-xs text-muted-foreground">{item.meta}</p><Button type="button" variant="ghost" size="sm" className="mt-2 h-7 px-0 text-primary hover:bg-transparent hover:text-primary" onClick={() => onOpenResources(index === 0 ? ["CSE", "2nd Year", "Database Management"] : index === 1 ? ["CSE", "1st Year", "Python Lab"] : ["CSE", "3rd Year", "Data Structures"])}>Preview resource<ChevronRight className="h-3.5 w-3.5" /></Button></div></article>)}</div>
+        <div className="mb-4 flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+              Recently updated
+            </p>
+            <h3 className="mt-1 text-lg font-semibold">Recent files</h3>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => onNavigate("recent")}
+          >
+            View all
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </div>
+        {recentFiles.length ? (
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full min-w-[680px] text-left text-sm">
+              <thead className="bg-secondary/55 text-xs uppercase text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 font-medium">File name</th>
+                  <th className="px-4 py-3 font-medium">File type</th>
+                  <th className="px-4 py-3 font-medium">Size</th>
+                  <th className="px-4 py-3 font-medium">Uploaded</th>
+                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {recentFiles.slice(0, 5).map((file) => {
+                  const Icon = fileIcon(file.kind);
+                  return (
+                    <tr key={file.id} className="hover:bg-secondary/35">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <span className="grid h-9 w-9 place-items-center rounded-md bg-secondary text-primary">
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="max-w-[280px] truncate text-sm font-medium">
+                            {file.name}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <FileKindBadge kind={file.kind} />
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{file.size}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{file.uploaded}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Preview ${file.name}`}
+                            onClick={() => onPreview(file)}
+                          >
+                            <Eye />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Download ${file.name}`}
+                            onClick={() => onDownload(file)}
+                          >
+                            <Download />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            icon={Clock3}
+            title="No recent files found."
+            description="New academic uploads will appear here."
+          />
+        )}
       </section>
     </div>
   );
 }
 
 function PrivateHub({ onCreate, onAccess }: { onCreate: () => void; onAccess: () => void }) {
-  return <section><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Temporary sharing</p><h2 className="mt-2 text-2xl font-semibold">Private folder</h2><p className="mt-1 text-sm text-muted-foreground">Create a temporary space for files you want to share securely.</p><div className="mx-auto mt-8 grid max-w-[900px] gap-4 md:grid-cols-2"><article className="flex min-h-[300px] flex-col rounded-lg border border-border bg-card p-6 sm:p-8"><div className="grid h-12 w-12 place-items-center rounded-md border border-primary/35 bg-primary/10 text-primary"><FolderPlus className="h-6 w-6" /></div><h3 className="mt-6 text-lg font-semibold">Create folder</h3><p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Create a temporary private folder, add files, and share access with a code or link.</p><div className="mt-auto pt-7"><Button type="button" onClick={onCreate}><FolderPlus className="h-4 w-4" />Create folder</Button></div></article><article className="flex min-h-[300px] flex-col rounded-lg border border-border bg-card p-6 sm:p-8"><div className="grid h-12 w-12 place-items-center rounded-md border border-border bg-secondary text-foreground"><FolderLock className="h-6 w-6" /></div><h3 className="mt-6 text-lg font-semibold">Access folder</h3><p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Open a folder shared with you using its folder code and PIN.</p><div className="mt-auto pt-7"><Button type="button" variant="outline" onClick={onAccess}><LockKeyhole className="h-4 w-4" />Access folder</Button></div></article></div><div className="mx-auto mt-5 flex max-w-[900px] items-center gap-2 rounded-md border border-border bg-secondary/35 px-4 py-3 text-xs text-muted-foreground"><ShieldCheck className="h-4 w-4 shrink-0 text-success" /><span>Private folders use temporary access codes in this local preview.</span></div></section>;
+  return (
+    <section>
+      <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+        Temporary sharing
+      </p>
+      <h2 className="mt-2 text-2xl font-semibold">Private folder</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Create a temporary space for files you want to share securely.
+      </p>
+      <div className="mx-auto mt-8 grid max-w-[740px] gap-4 md:grid-cols-2">
+        <article className="flex min-h-[300px] flex-col rounded-lg border border-border bg-card p-6 sm:p-8">
+          <div className="grid h-12 w-12 place-items-center rounded-md border border-primary/35 bg-primary/10 text-primary">
+            <FolderPlus className="h-6 w-6" />
+          </div>
+          <h3 className="mt-6 text-lg font-semibold">Create folder</h3>
+          <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+            Create a temporary private folder, add files, and share its passcode and viewer link.
+          </p>
+          <div className="mt-auto pt-7">
+            <Button type="button" onClick={onCreate}>
+              <FolderPlus className="h-4 w-4" />
+              Create folder
+            </Button>
+          </div>
+        </article>
+        <article className="flex min-h-[300px] flex-col rounded-lg border border-border bg-card p-6 sm:p-8">
+          <div className="grid h-12 w-12 place-items-center rounded-md border border-border bg-secondary text-foreground">
+            <FolderLock className="h-6 w-6" />
+          </div>
+          <h3 className="mt-6 text-lg font-semibold">Access folder</h3>
+          <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+            Open a folder shared with you using its access passcode.
+          </p>
+          <div className="mt-auto pt-7">
+            <Button type="button" variant="outline" onClick={onAccess}>
+              <LockKeyhole className="h-4 w-4" />
+              Access folder
+            </Button>
+          </div>
+        </article>
+      </div>
+      <div className="mx-auto mt-5 flex max-w-[900px] items-center gap-2 rounded-md border border-border bg-secondary/35 px-4 py-3 text-xs text-muted-foreground">
+        <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
+        <span>Private folders use secure passcodes, owner credentials, and expiring access.</span>
+      </div>
+    </section>
+  );
 }
 
-function AdminPage({ adminSubjects, adminUploads, publicUploadLabel, uploadInputRef, onAddSubject, onUpload, onPreview, onDownload }: {
-  adminSubjects: string[];
-  adminUploads: VaultFile[];
-  publicUploadLabel: string;
-  uploadInputRef: RefObject<HTMLInputElement | null>;
-  onAddSubject: () => void;
-  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
-  onPreview: (file: VaultFile) => void;
-  onDownload: (file: VaultFile) => void;
+function AdminPage({
+  overview,
+  tree,
+  loading,
+  error,
+  onAddFolder,
+  onUpload,
+  onRenameFolder,
+  onDeleteFolder,
+  onDeleteFile,
+  onReplaceFile,
+  onTogglePin,
+  onRetry,
+  onSessionExpired,
+}: {
+  overview: Awaited<ReturnType<typeof analyticsService.overview>> | null;
+  tree: ResourceFolder;
+  loading: boolean;
+  error: string;
+  onAddFolder: () => void;
+  onUpload: (
+    target: AcademicUploadTarget,
+    files: File[],
+    onProgress: (progress: number) => void,
+  ) => Promise<void>;
+  onRenameFolder: (folder: ResourceFolder) => void;
+  onDeleteFolder: (folder: ResourceFolder) => void;
+  onDeleteFile: (file: VaultFile) => void;
+  onReplaceFile: (fileId: string, event: ChangeEvent<HTMLInputElement>) => void;
+  onTogglePin: (file: VaultFile) => void;
+  onRetry: () => void;
+  onSessionExpired: () => void;
 }) {
   const metrics = [
-    { label: "Academic files", value: "1,284", icon: BookOpen, change: "+32 this week" },
-    { label: "Active private folders", value: "47", icon: FolderLock, change: "12 expire today" },
-    { label: "Storage used", value: "186 GB", icon: HardDrive, change: "of 250 GB" },
-    { label: "Weekly downloads", value: "3,829", icon: ArrowDownToLine, change: "+14.8% this week" },
+    { label: "Academic files", value: overview?.academicFiles ?? 0, icon: BookOpen },
+    { label: "Resource folders", value: overview?.resourceFolders ?? 0, icon: FolderOpen },
+    {
+      label: "Active private folders",
+      value: overview?.activePrivateFolders ?? 0,
+      icon: FolderLock,
+    },
+    { label: "Academic downloads", value: overview?.academicDownloads ?? 0, icon: ArrowDownToLine },
+    { label: "Academic views", value: overview?.academicViews ?? 0, icon: Eye },
   ];
-  return <div className="space-y-8"><section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Content management</p><h2 className="mt-2 text-2xl font-semibold">Admin dashboard</h2><p className="mt-1 text-sm text-muted-foreground">Manage public learning resources and monitor shared storage.</p></div><span className="inline-flex w-fit items-center gap-2 rounded-md border border-success/35 bg-success/10 px-3 py-2 text-xs font-medium text-success"><ShieldCheck className="h-4 w-4" />Admin preview</span></section>
-    <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map((metric) => { const Icon = metric.icon; return <article key={metric.label} className="rounded-lg border border-border bg-card p-4"><div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">{metric.label}</span><Icon className="h-4 w-4 text-primary" /></div><p className="mt-4 text-2xl font-semibold">{metric.value}</p><p className="mt-1 text-xs text-muted-foreground">{metric.change}</p></article>; })}</section>
-    <div className="grid gap-7 xl:grid-cols-[1.25fr_0.75fr]"><section><div className="mb-4 flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Library structure</p><h3 className="mt-1 text-lg font-semibold">Academic resource tree</h3></div><div className="flex gap-2"><Button type="button" variant="outline" size="sm" onClick={onAddSubject}><FolderPlus className="h-4 w-4" />Add subject</Button><input ref={uploadInputRef} type="file" className="hidden" onChange={onUpload} /><Button type="button" size="sm" onClick={() => uploadInputRef.current?.click()}><Upload className="h-4 w-4" />Upload resource</Button></div></div><div className="rounded-lg border border-border bg-card"><div className="flex items-center gap-3 border-b border-border px-4 py-3"><span className="grid h-8 w-8 place-items-center rounded bg-primary/10 text-primary"><FolderOpen className="h-4 w-4" /></span><div><p className="text-sm font-medium">Academic Resources</p><p className="text-[11px] text-muted-foreground">4 departments · 86 folders</p></div><ChevronDown className="ml-auto h-4 w-4 text-muted-foreground" /></div><div className="grid gap-2 p-3 sm:grid-cols-2">{["CSE", "ECE", "MECH", "IT"].map((department, index) => <div key={department} className="rounded-md border border-border bg-background p-3"><div className="flex items-center gap-2"><Folder className="h-4 w-4 text-primary" /><span className="text-xs font-semibold">{department}</span><span className="ml-auto text-[10px] text-muted-foreground">{index === 0 ? "28" : "16"} folders</span></div>{department === "CSE" && <div className="mt-3 space-y-1 border-l border-border pl-4">{["1st Year", "2nd Year", "3rd Year", "4th Year", ...adminSubjects].slice(0, 6).map((subject) => <div key={subject} className="flex items-center gap-2 py-1 text-[11px] text-muted-foreground"><Folder className="h-3.5 w-3.5 text-muted-foreground" /><span className="truncate">{subject}</span></div>)}</div>}</div>)}</div></div>{publicUploadLabel && <p className="mt-2 text-xs text-success">Latest local upload: {publicUploadLabel}</p>}{adminUploads.length > 0 && <div className="mt-3 space-y-2">{adminUploads.slice(0, 3).map((file) => <div key={file.id} className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2"><span className="truncate text-xs">{file.name}</span><div className="flex shrink-0 gap-1"><Button type="button" variant="ghost" size="icon" aria-label={`Preview ${file.name}`} onClick={() => onPreview(file)}><Eye /></Button><Button type="button" variant="ghost" size="icon" aria-label={`Download ${file.name}`} onClick={() => onDownload(file)}><Download /></Button></div></div>)}</div>}</section>
-      <div className="space-y-7"><section><div className="mb-4"><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Capacity</p><h3 className="mt-1 text-lg font-semibold">Storage breakdown</h3></div><div className="rounded-lg border border-border bg-card p-4"><div className="flex items-center justify-between"><span className="text-sm font-medium">186 GB <span className="font-normal text-muted-foreground">of 250 GB</span></span><span className="text-xs text-primary">74%</span></div><Progress value={74} className="mt-3 h-2 bg-secondary [&>div]:bg-primary" /><div className="mt-5 space-y-3">{[{ label: "Academic resources", value: "112 GB", percent: 60 }, { label: "Private folders", value: "48 GB", percent: 26 }, { label: "Other files", value: "26 GB", percent: 14 }].map((item) => <div key={item.label}><div className="flex justify-between text-xs"><span className="text-muted-foreground">{item.label}</span><span>{item.value}</span></div><div className="mt-1.5 h-1 rounded-full bg-secondary"><div className="h-full rounded-full bg-primary/75" style={{ width: `${item.percent}%` }} /></div></div>)}</div></div></section><section><div className="mb-3 flex items-center justify-between"><div><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Latest changes</p><h3 className="mt-1 text-lg font-semibold">Recent activity</h3></div><Activity className="h-4 w-4 text-muted-foreground" /></div><div className="divide-y divide-border rounded-lg border border-border bg-card px-4">{activityLog.map((activity) => <div key={activity.action} className="flex items-start gap-3 py-3"><span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded bg-secondary text-primary"><Activity className="h-3.5 w-3.5" /></span><div className="min-w-0 flex-1"><p className="text-xs font-medium">{activity.action}</p><p className="mt-1 truncate text-[11px] text-muted-foreground">{activity.detail}</p></div><span className="shrink-0 text-[10px] text-muted-foreground">{activity.time}</span></div>)}</div></section></div></div>
-  </div>;
+  const folders = (
+    node: ResourceFolder,
+    path: string[] = [],
+  ): Array<{ folder: ResourceFolder; path: string[] }> =>
+    (node.folders ?? []).flatMap((folder) => [
+      { folder, path: [...path, folder.name] },
+      ...folders(folder, [...path, folder.name]),
+    ]);
+
+  return (
+    <div className="space-y-8">
+      <section>
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+          Content management
+        </p>
+        <h2 className="mt-2 text-2xl font-semibold">Admin dashboard</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Manage CSE learning resources and review live database analytics.
+        </p>
+      </section>
+      {loading ? (
+        <DataStatus icon={LoaderCircle} message="Loading admin analytics..." />
+      ) : error ? (
+        <ErrorState message={error} onRetry={onRetry} />
+      ) : (
+        <section aria-label="Admin statistics" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {metrics.map((metric) => {
+            const Icon = metric.icon;
+            return (
+              <article key={metric.label} className="rounded-lg border border-border bg-card p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">{metric.label}</span>
+                  <Icon className="h-4 w-4 text-primary" />
+                </div>
+                <p className="mt-4 text-2xl font-semibold">{metric.value.toLocaleString()}</p>
+              </article>
+            );
+          })}
+        </section>
+      )}
+      <VivaAdminManager onSessionExpired={onSessionExpired} />
+      <UploadAcademicFiles tree={tree} onUpload={onUpload} onSessionExpired={onSessionExpired} />
+      <section>
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+              Library structure
+            </p>
+            <h3 className="mt-1 text-lg font-semibold">CSE resource folders</h3>
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onAddFolder}>
+              <FolderPlus className="h-4 w-4" />
+              Add folder
+            </Button>
+          </div>
+        </div>
+        {folders(tree).length ? (
+          <div className="divide-y divide-border rounded-lg border border-border bg-card">
+            {folders(tree).map(({ folder, path }) => (
+              <div key={folder.id ?? path.join("/")}>
+                <div className="flex items-center gap-2 px-4 py-3">
+                  <Folder className="h-4 w-4 shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1 truncate text-sm">{path.join(" / ")}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {folder.files?.length ?? 0} files
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    aria-label={`Rename folder ${folder.name}`}
+                    onClick={() => onRenameFolder(folder)}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-destructive hover:text-destructive"
+                    aria-label={`Delete folder ${folder.name}`}
+                    onClick={() => onDeleteFolder(folder)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+                {folder.files?.map((file) => (
+                  <AdminResourceFileRow
+                    key={file.id}
+                    file={file}
+                    onDelete={onDeleteFile}
+                    onReplace={onReplaceFile}
+                    onTogglePin={onTogglePin}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            icon={FolderOpen}
+            title="No academic resources found."
+            description="Create a CSE folder or add resources to populate the library."
+          />
+        )}
+      </section>
+    </div>
+  );
 }
 
-function HelpPage({ onOpenSettings }: { onOpenSettings: () => void }) {
-  return <section className="mx-auto max-w-[900px]"><p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">Student Vault</p><h2 className="mt-2 text-2xl font-semibold">Help & about</h2><p className="mt-1 text-sm text-muted-foreground">A simple space for your academic files and shared resources.</p><div className="mt-7 divide-y divide-border border-y border-border">{[{ question: "How do private folders work?", answer: "Create a folder, choose an access PIN and expiry, then share its code or viewer link." }, { question: "Can I preview files?", answer: "Use Preview on a file to view a local document, image, or code sample." }, { question: "Are my files stored online?", answer: "No. This version is a frontend-only preview. Uploads and actions are simulated locally." }].map((item) => <article key={item.question} className="py-5"><h3 className="text-sm font-semibold">{item.question}</h3><p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{item.answer}</p></article>)}</div><Button type="button" variant="outline" className="mt-6" onClick={onOpenSettings}><Settings className="h-4 w-4" />Workspace settings</Button></section>;
+function UploadAcademicFiles({
+  tree,
+  onUpload,
+  onSessionExpired,
+}: {
+  tree: ResourceFolder;
+  onSessionExpired: () => void;
+  onUpload: (
+    target: AcademicUploadTarget,
+    files: File[],
+    onProgress: (progress: number) => void,
+  ) => Promise<void>;
+}) {
+  const cseFolder = tree.folders?.find((folder) => folder.name.toUpperCase() === "CSE");
+  const [yearFolderId, setYearFolderId] = useState(NEW_RESOURCE_FOLDER);
+  const [yearName, setYearName] = useState("");
+  const [semesterFolderId, setSemesterFolderId] = useState(NEW_RESOURCE_FOLDER);
+  const [semesterName, setSemesterName] = useState("");
+  const [subjectFolderId, setSubjectFolderId] = useState(NEW_RESOURCE_FOLDER);
+  const [subjectName, setSubjectName] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const yearFolder = cseFolder?.folders?.find((folder) => folder.id === yearFolderId);
+  const semesterFolder = yearFolder?.folders?.find((folder) => folder.id === semesterFolderId);
+  const availableYears = cseFolder?.folders ?? [];
+  const availableSemesters = yearFolder?.folders ?? [];
+  const availableSubjects = semesterFolder?.folders ?? [];
+  const acceptedExtensions =
+    ".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.zip,.jpg,.jpeg,.png,.webp,.rar,.py,.java,.js,.cpp,.c";
+
+  function addFiles(files: File[]) {
+    setError("");
+    setNotice("");
+    const combined = [...selectedFiles, ...files];
+    if (combined.length > 10) {
+      setError("Select no more than 10 files per upload.");
+      return;
+    }
+    const tooLarge = combined.find((file) => file.size > 25 * 1024 * 1024);
+    if (tooLarge) {
+      setError(`${tooLarge.name} exceeds the 25 MB per-file limit.`);
+      return;
+    }
+    setSelectedFiles(combined);
+  }
+
+  async function submitUpload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    if (!selectedFiles.length) {
+      setError("Choose at least one academic file.");
+      return;
+    }
+    if (
+      (yearFolderId === NEW_RESOURCE_FOLDER && !yearName.trim()) ||
+      (semesterFolderId === NEW_RESOURCE_FOLDER && !semesterName.trim()) ||
+      (subjectFolderId === NEW_RESOURCE_FOLDER && !subjectName.trim())
+    ) {
+      setError("Complete the academic year, semester, and subject fields.");
+      return;
+    }
+
+    setUploading(true);
+    setProgress(0);
+    try {
+      await onUpload(
+        {
+          branch: "CSE",
+          yearFolderId,
+          academicYear: yearFolder?.name ?? yearName.trim(),
+          semesterFolderId,
+          semester: semesterFolder?.name ?? semesterName.trim(),
+          subjectFolderId,
+          subject:
+            availableSubjects.find((folder) => folder.id === subjectFolderId)?.name ??
+            subjectName.trim(),
+        },
+        selectedFiles,
+        setProgress,
+      );
+      setNotice(`${selectedFiles.length} file(s) uploaded successfully.`);
+      setSelectedFiles([]);
+      setYearFolderId(NEW_RESOURCE_FOLDER);
+      setYearName("");
+      setSemesterFolderId(NEW_RESOURCE_FOLDER);
+      setSemesterName("");
+      setSubjectFolderId(NEW_RESOURCE_FOLDER);
+      setSubjectName("");
+      setProgress(100);
+      if (inputRef.current) inputRef.current.value = "";
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Academic file upload failed.";
+      if (/401|authentication|required|expired/i.test(message)) onSessionExpired();
+      setError(message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5">
+      <div>
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-primary">
+          Academic resources
+        </p>
+        <h3 className="mt-1 text-lg font-semibold">Upload Academic Files</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Upload up to 10 files (25 MB each) into the CSE year, semester, and subject folders.
+        </p>
+      </div>
+      <form onSubmit={submitUpload} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium">Branch</span>
+            <Select value="CSE" disabled>
+              <SelectTrigger aria-label="Branch" className="border-border bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="CSE">CSE</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium">Academic year</span>
+            <Select
+              value={yearFolderId}
+              onValueChange={(value) => {
+                setYearFolderId(value);
+                setYearName(availableYears.find((folder) => folder.id === value)?.name ?? "");
+                setSemesterFolderId(NEW_RESOURCE_FOLDER);
+                setSemesterName("");
+                setSubjectFolderId(NEW_RESOURCE_FOLDER);
+                setSubjectName("");
+              }}
+            >
+              <SelectTrigger aria-label="Academic year" className="border-border bg-background">
+                <SelectValue placeholder="Choose or create a year" />
+              </SelectTrigger>
+              <SelectContent>
+                {availableYears.map((folder) =>
+                  folder.id ? (
+                    <SelectItem key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </SelectItem>
+                  ) : null,
+                )}
+                <SelectItem value={NEW_RESOURCE_FOLDER}>Create new year...</SelectItem>
+              </SelectContent>
+            </Select>
+            {yearFolderId === NEW_RESOURCE_FOLDER && (
+              <Input
+                required
+                value={yearName}
+                onChange={(event) => setYearName(event.target.value)}
+                placeholder="e.g. 2025-2026"
+                className="border-border bg-background"
+                aria-label="New academic year name"
+              />
+            )}
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium">Semester</span>
+            <Select
+              value={semesterFolderId}
+              onValueChange={(value) => {
+                setSemesterFolderId(value);
+                setSemesterName(
+                  availableSemesters.find((folder) => folder.id === value)?.name ?? "",
+                );
+                setSubjectFolderId(NEW_RESOURCE_FOLDER);
+                setSubjectName("");
+              }}
+            >
+              <SelectTrigger aria-label="Semester" className="border-border bg-background">
+                <SelectValue placeholder="Choose or create a semester" />
+              </SelectTrigger>
+              <SelectContent>
+                {availableSemesters.map((folder) =>
+                  folder.id ? (
+                    <SelectItem key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </SelectItem>
+                  ) : null,
+                )}
+                <SelectItem value={NEW_RESOURCE_FOLDER}>Create new semester...</SelectItem>
+              </SelectContent>
+            </Select>
+            {semesterFolderId === NEW_RESOURCE_FOLDER && (
+              <Input
+                required
+                value={semesterName}
+                onChange={(event) => setSemesterName(event.target.value)}
+                placeholder="e.g. Semester 1"
+                className="border-border bg-background"
+                aria-label="New semester name"
+              />
+            )}
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium">Subject / folder</span>
+            <Select
+              value={subjectFolderId}
+              onValueChange={(value) => {
+                setSubjectFolderId(value);
+                setSubjectName(availableSubjects.find((folder) => folder.id === value)?.name ?? "");
+              }}
+            >
+              <SelectTrigger aria-label="Subject folder" className="border-border bg-background">
+                <SelectValue placeholder="Choose or create a subject" />
+              </SelectTrigger>
+              <SelectContent>
+                {availableSubjects.map((folder) =>
+                  folder.id ? (
+                    <SelectItem key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </SelectItem>
+                  ) : null,
+                )}
+                <SelectItem value={NEW_RESOURCE_FOLDER}>Create new subject...</SelectItem>
+              </SelectContent>
+            </Select>
+            {subjectFolderId === NEW_RESOURCE_FOLDER && (
+              <Input
+                required
+                value={subjectName}
+                onChange={(event) => setSubjectName(event.target.value)}
+                placeholder="e.g. Data Structures"
+                className="border-border bg-background"
+                aria-label="New subject folder name"
+              />
+            )}
+          </label>
+        </div>
+
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={acceptedExtensions}
+          className="hidden"
+          disabled={uploading}
+          onChange={(event) => {
+            addFiles(Array.from(event.currentTarget.files ?? []));
+            event.currentTarget.value = "";
+          }}
+        />
+        <div className="flex flex-col gap-3 rounded-md border border-dashed border-border bg-background p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium">Academic files</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT, ZIP, JPG/JPEG, PNG
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={uploading || selectedFiles.length >= 10}
+            onClick={() => inputRef.current?.click()}
+          >
+            <Plus className="h-4 w-4" />
+            Select files
+          </Button>
+        </div>
+        {selectedFiles.length > 0 && (
+          <ul className="divide-y divide-border rounded-md border border-border bg-background">
+            {selectedFiles.map((file, index) => (
+              <li
+                key={`${file.name}-${file.lastModified}-${index}`}
+                className="flex items-center gap-3 px-3 py-2"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-primary" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-medium">{file.name}</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {formatSize(file.size)} ·{" "}
+                    {file.type || file.name.split(".").pop()?.toUpperCase()}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  disabled={uploading}
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() =>
+                    setSelectedFiles((current) =>
+                      current.filter((_, fileIndex) => fileIndex !== index),
+                    )
+                  }
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {uploading && (
+          <div role="status" className="space-y-2">
+            <div className="flex justify-between text-xs text-muted-foreground">
+              <span>Uploading files to academic storage...</span>
+              <span>{progress}%</span>
+            </div>
+            <progress
+              className="h-2 w-full accent-[#F47721]"
+              value={progress}
+              max={100}
+              aria-label="Academic file upload progress"
+            />
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="rounded-md border border-primary/30 p-3 text-sm text-primary">
+            {notice}
+          </p>
+        )}
+        <div className="flex justify-end">
+          <Button type="submit" disabled={uploading || selectedFiles.length === 0}>
+            {uploading ? (
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+            ) : (
+              <Upload className="h-4 w-4" />
+            )}
+            {uploading ? `Uploading ${progress}%` : "Upload Academic Files"}
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
 }
 
-function PreviewSurface({ file, page }: { file: VaultFile; page: number }) {
-  if (file.kind === "JPG" || file.kind === "PNG") return <div className="overflow-hidden rounded-md border border-border bg-background"><div className="flex items-center justify-between border-b border-border px-4 py-3"><div className="flex items-center gap-2 text-xs"><ImageIcon className="h-4 w-4 text-primary" />Image preview</div><span className="text-[10px] text-muted-foreground">{file.kind} · {file.size}</span></div><div className="grid min-h-[360px] place-items-center bg-secondary/45 p-8"><div className="flex aspect-[4/3] w-full max-w-[560px] flex-col items-center justify-center rounded-md border border-border bg-card text-center"><div className="grid h-16 w-16 place-items-center rounded-full bg-secondary text-primary"><ImageIcon className="h-8 w-8" /></div><p className="mt-4 text-sm font-medium">{file.name}</p><p className="mt-1 text-xs text-muted-foreground">Mock image contents</p></div></div></div>;
-  if (file.kind === "PY" || file.kind === "JAVA") return <div className="overflow-hidden rounded-md border border-border bg-background"><div className="flex items-center gap-2 border-b border-border px-4 py-3 text-xs"><Code2 className="h-4 w-4 text-primary" />{file.name}</div><pre className="min-h-[400px] overflow-auto p-5 text-xs leading-7 text-foreground"><code><span className="text-primary"># {file.name}</span>{"\n"}<span className="text-success">def</span> <span className="text-primary">study_plan</span>(topics):{"\n"}    completed = []{"\n"}    <span className="text-success">for</span> topic <span className="text-success">in</span> topics:{"\n"}        notes = review(topic){"\n"}        completed.append(notes){"\n"}    <span className="text-success">return</span> completed{"\n\n"}<span className="text-muted-foreground"># Practice one concept at a time</span></code></pre></div>;
-  return <div className="mx-auto min-h-[600px] rounded-sm border border-border bg-background p-8 text-foreground shadow-sm sm:p-12"><div className="mx-auto max-w-[520px]"><div className="flex items-center justify-between border-b border-border pb-4"><span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">Student Vault · Preview</span><span className="text-[10px] text-muted-foreground">PAGE {page}</span></div><h3 className="mt-8 text-xl font-semibold">{file.name.replace(/\.(pdf|docx|doc)$/i, "")}</h3><p className="mt-3 text-xs leading-5 text-muted-foreground">{file.description ?? "Course notes, study material, and reference content."}</p><div className="mt-8 space-y-5"><div><h4 className="text-sm font-semibold">Overview</h4><p className="mt-2 text-xs leading-6 text-muted-foreground">This study resource organizes essential concepts into clear sections with practical examples, review prompts, and key terminology for the course.</p></div><div><h4 className="text-sm font-semibold">Key topics</h4><div className="mt-3 space-y-2.5">{["Core concepts and definitions", "Worked examples and applications", "Review questions and practice", "Further reading and references"].map((line, index) => <div key={line} className="flex items-center gap-3"><span className="grid h-5 w-5 shrink-0 place-items-center rounded bg-secondary text-[9px] font-semibold text-primary">{index + 1}</span><span className="text-xs text-muted-foreground">{line}</span></div>)}</div></div><div><h4 className="text-sm font-semibold">Notes</h4><div className="mt-3 space-y-2"><span className="block h-1.5 rounded bg-muted-foreground/20" /><span className="block h-1.5 w-[94%] rounded bg-muted-foreground/20" /><span className="block h-1.5 w-[88%] rounded bg-muted-foreground/20" /><span className="block h-1.5 w-[76%] rounded bg-muted-foreground/20" /></div></div></div><div className="mt-10 border-t border-border pt-4 text-center text-[10px] text-muted-foreground">{file.kind} preview · {file.size}</div></div></div>;
+function AdminResourceFileRow({
+  file,
+  onDelete,
+  onReplace,
+  onTogglePin,
+}: {
+  file: VaultFile;
+  onDelete: (file: VaultFile) => void;
+  onReplace: (fileId: string, event: ChangeEvent<HTMLInputElement>) => void;
+  onTogglePin: (file: VaultFile) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="flex items-center gap-3 border-t border-border/70 bg-background/40 px-4 py-2.5 pl-10">
+      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-medium">{file.name}</p>
+        <p className="mt-0.5 text-[10px] text-muted-foreground">
+          {file.size} · Uploaded {file.uploaded}
+        </p>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        className="hidden"
+        onChange={(event) => onReplace(file.id, event)}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className={`h-8 w-8 ${file.pinned ? "text-primary" : ""}`}
+        aria-label={`${file.pinned ? "Unpin" : "Pin"} ${file.name}`}
+        title={`${file.pinned ? "Unpin" : "Pin"} resource`}
+        onClick={() => onTogglePin(file)}
+      >
+        {file.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8"
+        aria-label={`Replace ${file.name}`}
+        onClick={() => inputRef.current?.click()}
+      >
+        <Upload className="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8 text-destructive hover:text-destructive"
+        aria-label={`Delete ${file.name}`}
+        onClick={() => onDelete(file)}
+      >
+        <Trash2 className="h-4 w-4" />
+      </Button>
+    </div>
+  );
+}
+
+function PreviewSurface({ file, url }: { file: VaultFile; url: string }) {
+  if (file.kind === "JPG" || file.kind === "PNG" || file.kind === "WEBP")
+    return (
+      <img
+        src={url}
+        alt={file.name}
+        className="mx-auto max-h-[65vh] max-w-full rounded-md object-contain"
+      />
+    );
+  if (file.kind === "PDF" || file.kind === "TXT")
+    return (
+      <iframe
+        title={`Preview ${file.name}`}
+        src={url}
+        className="h-[65vh] min-h-[420px] w-full rounded-md border border-border bg-background"
+      />
+    );
+  return (
+    <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-md border border-border bg-background p-8 text-center">
+      <FileText className="h-10 w-10 text-primary" />
+      <p className="text-sm font-medium">{file.name}</p>
+      <p className="max-w-sm text-xs text-muted-foreground">
+        Preview is not available for this file type. Download the file to open it.
+      </p>
+    </div>
+  );
 }
 
 function BackButton({ onClick, label }: { onClick: () => void; label: string }) {
-  return <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={onClick}><ArrowLeft className="h-4 w-4" />Back to {label}</Button>;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="-ml-2 text-muted-foreground"
+      onClick={onClick}
+    >
+      <ArrowLeft className="h-4 w-4" />
+      Back to {label}
+    </Button>
+  );
 }
 
-function FormField({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <label className="block space-y-2"><span className="flex items-center justify-between text-xs font-medium">{label}{hint && <span className="font-normal text-muted-foreground">{hint}</span>}</span>{children}</label>;
+function FormField({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <label className="block space-y-2">
+      <span className="flex items-center justify-between text-xs font-medium">
+        {label}
+        {hint && <span className="font-normal text-muted-foreground">{hint}</span>}
+      </span>
+      {children}
+    </label>
+  );
 }
 
-function EmptyState({ icon: Icon, title, description }: { icon: LucideIcon; title: string; description: string }) {
-  return <div className="flex min-h-[220px] flex-col items-center justify-center rounded-lg border border-dashed border-border px-5 text-center"><span className="grid h-11 w-11 place-items-center rounded-md bg-secondary text-muted-foreground"><Icon className="h-5 w-5" /></span><p className="mt-4 text-sm font-medium">{title}</p><p className="mt-1 max-w-sm text-xs text-muted-foreground">{description}</p></div>;
+function EmptyState({
+  icon: Icon,
+  title,
+  description,
+}: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="flex min-h-[220px] flex-col items-center justify-center rounded-lg border border-dashed border-border px-5 text-center">
+      <span className="grid h-11 w-11 place-items-center rounded-md bg-secondary text-muted-foreground">
+        <Icon className="h-5 w-5" />
+      </span>
+      <p className="mt-4 text-sm font-medium">{title}</p>
+      <p className="mt-1 max-w-sm text-xs text-muted-foreground">{description}</p>
+    </div>
+  );
+}
+
+function DataStatus({ icon: Icon, message }: { icon: LucideIcon; message: string }) {
+  return (
+    <div
+      role="status"
+      className="flex min-h-[280px] flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+    >
+      <Icon className="h-6 w-6 animate-spin text-primary" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-5 text-center"
+    >
+      <p className="text-sm font-medium">Could not load data</p>
+      <p className="max-w-lg text-xs text-muted-foreground">{message}</p>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
 }
 
 export { StudentVaultApp };
